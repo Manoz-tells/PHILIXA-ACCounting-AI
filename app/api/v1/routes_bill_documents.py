@@ -5,7 +5,7 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import CurrentPrincipal
 from app.database.session import get_db
-from app.services import bill_document_service as docs
+from app.services.purchase import bill_document_service as docs
 
 router=APIRouter(prefix='/business',tags=['Private bill documents'])
 
@@ -77,20 +77,20 @@ async def page_preview(document_id:str,page:int,principal:CurrentPrincipal,db:As
 
 @router.post('/documents/{document_id}/extract',status_code=202)
 async def extract_document(document_id:str,principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)):
-    from app.services import invoice_extraction as extractor
-    from app.services.invoice_extraction_jobs import request_extraction
+    from app.services.ocr import invoice_extraction as extractor
+    from app.services.ocr.invoice_extraction_jobs import request_extraction
     return await request_extraction(db,principal,document_id,split=False)
 
 
 @router.get('/documents/{document_id}/drafts')
 async def document_drafts(document_id:str,principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)):
-    from app.services import invoice_extraction as extractor
+    from app.services.ocr import invoice_extraction as extractor
     return await extractor.list_document_drafts(db,principal,document_id)
 
 
 @router.post('/documents/{document_id}/split',status_code=202)
 async def split_document(document_id:str,principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)):
-    from app.services import invoice_extraction as extractor
-    from app.services.invoice_extraction_jobs import request_extraction
+    from app.services.ocr import invoice_extraction as extractor
+    from app.services.ocr.invoice_extraction_jobs import request_extraction
     return await request_extraction(db,principal,document_id,split=True)
 

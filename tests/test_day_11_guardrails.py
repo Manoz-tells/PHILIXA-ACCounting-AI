@@ -12,7 +12,7 @@ sys.modules['faster_whisper'] = MagicMock()
 sys.modules['pyannote.audio'] = MagicMock()
 
 # Now it is safe to import app modules
-from app.services.transcription_service import transcription_service
+from app.services.voice.transcription_service import transcription_service
 from app.jobs.transcription_jobs import process_meeting_transcription
 from app.models.enums import MeetingStatus
 from app.models.meeting import Meeting

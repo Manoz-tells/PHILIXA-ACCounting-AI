@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.database.session import AsyncSessionLocal,async_engine
 from app.models.bill_document import BillDocument
-from app.services import bill_document_service as docs
+from app.services.purchase import bill_document_service as docs
 
 
 async def validate_bill_document(ctx,document_id):
@@ -43,7 +43,7 @@ async def validate_bill_document(ctx,document_id):
             row.next_attempt_at=docs.now()+timedelta(seconds=30*row.attempts) if row.status=='queued' else None
         await db.commit()
 
-    from app.services.chat_attachments import wake
+    from app.services.purchase.chat_attachments import wake
     await wake(ctx,document_id)
 
 
@@ -54,16 +54,16 @@ async def recover_bill_documents(ctx):
             and_(BillDocument.status=='processing',BillDocument.lease_until<=docs.now())),BillDocument.trashed_at.is_(None))
             .order_by(BillDocument.created_at).limit(100))
         for row in rows:await docs.enqueue(row,ctx['redis'])
-    from app.services.invoice_extraction_jobs import recover
+    from app.services.ocr.invoice_extraction_jobs import recover
     await recover(ctx)
-    from app.services.purchase_native_context import recover as recover_context
+    from app.services.purchase.purchase_native_context import recover as recover_context
     await recover_context(ctx)
     from app.jobs.task_agent_jobs import recover_agent_tasks
     await recover_agent_tasks(ctx)
 
 
 async def startup(ctx):
-    from app.services.ai_engine_manager import start_transport,close_transport
+    from app.ai.engine_manager import start_transport,close_transport
     await start_transport()
     try:await recover_bill_documents(ctx)
     except BaseException:
@@ -72,13 +72,13 @@ async def startup(ctx):
 
 
 async def shutdown(ctx):
-    from app.services.ai_engine_manager import close_transport
+    from app.ai.engine_manager import close_transport
     try:await close_transport()
     finally:await async_engine.dispose()
 
 
-from app.services.invoice_extraction_jobs import extract_bill_document
-from app.services.purchase_native_context import refresh_purchase_history
+from app.services.ocr.invoice_extraction_jobs import extract_bill_document
+from app.services.purchase.purchase_native_context import refresh_purchase_history
 from app.jobs.task_agent_jobs import execute_agent_task
 
 

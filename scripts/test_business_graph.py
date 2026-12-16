@@ -6,8 +6,8 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from app.services import business_command_service as commands
-from app.services import portfolio_copilot_service as graph
+from app.services.routing import business_command_service as commands
+from app.services.routing import portfolio_copilot_service as graph
 from app.services.ask_client_service import AskClientService
 
 
@@ -133,7 +133,7 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
         async def send(*args,**kwargs):
             entered.set();await release.wait()
             return {'message':'mock sent','status':'success'}
-        with patch('app.services.tally_business.confirm_action',AsyncMock(return_value=None)), patch.object(commands,'get_redis_client',AsyncMock(return_value=self.redis)), patch.object(commands,'delivery_blockers',return_value=[]), patch.object(commands.ClientRepository,'get_by_id',AsyncMock(return_value=self.client)), patch.object(commands.ReminderService,'dispatch_client_reminder',AsyncMock(side_effect=send)) as dispatch:
+        with patch('app.services.tally.tally_business.confirm_action',AsyncMock(return_value=None)), patch.object(commands,'get_redis_client',AsyncMock(return_value=self.redis)), patch.object(commands,'delivery_blockers',return_value=[]), patch.object(commands.ClientRepository,'get_by_id',AsyncMock(return_value=self.client)), patch.object(commands.ReminderService,'dispatch_client_reminder',AsyncMock(side_effect=send)) as dispatch:
             first=asyncio.create_task(graph.run_business_graph(self.request,self.principal,self.db,approval=True))
             await asyncio.wait_for(entered.wait(),3)
             with self.assertRaises(HTTPException) as error:
@@ -145,7 +145,7 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_expiry_wrong_session_uncertain_send_and_cancel(self):
         from fastapi import HTTPException
-        with patch('app.services.tally_business.confirm_action',AsyncMock(return_value=None)), patch.object(commands,'get_redis_client',AsyncMock(return_value=self.redis)), patch.object(commands,'delivery_blockers',return_value=[]), patch.object(commands.ClientRepository,'get_by_id',AsyncMock(return_value=self.client)), patch.object(commands.ReminderService,'dispatch_client_reminder',AsyncMock(side_effect=TimeoutError())) as dispatch:
+        with patch('app.services.tally.tally_business.confirm_action',AsyncMock(return_value=None)), patch.object(commands,'get_redis_client',AsyncMock(return_value=self.redis)), patch.object(commands,'delivery_blockers',return_value=[]), patch.object(commands.ClientRepository,'get_by_id',AsyncMock(return_value=self.client)), patch.object(commands.ReminderService,'dispatch_client_reminder',AsyncMock(side_effect=TimeoutError())) as dispatch:
             wrong=SimpleNamespace(**{**self.principal.__dict__,'session_id':'other'})
             with self.assertRaises(HTTPException) as error:
                 await graph.run_business_graph(self.request,wrong,self.db,approval=True)

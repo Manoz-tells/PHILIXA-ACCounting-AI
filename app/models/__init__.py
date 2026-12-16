@@ -65,3 +65,11 @@ from app.models.agent_task import AgentTask, AgentRun, AgentExecution
 from app.models.groq_quota import GroqQuotaRequest, GroqQuotaCooldown
 from app.models.business_route import BusinessRoute
 from app.models.chat_attachment import ChatBillMessage, ChatBillAttachment
+from app.models.tally_warehouse import (
+    TallySyncWatermark,
+    DimTallyLedger,
+    DimTallyStockItem,
+    FactTallyVoucher,
+    FactTallyVoucherInventory,
+    FactTallyVoucherLedger,
+)

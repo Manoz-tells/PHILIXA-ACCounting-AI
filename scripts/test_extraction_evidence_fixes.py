@@ -3,8 +3,8 @@ import copy
 import json
 from pathlib import Path
 import unittest
-from app.services.invoice_extraction import invoice_discount_from_text, extract_from_pdf_text_local, verify_and_match
-from app.services.local_invoice_ocr import parse_tokens
+from app.services.ocr.invoice_extraction import invoice_discount_from_text, extract_from_pdf_text_local, verify_and_match
+from app.services.ocr.local_invoice_ocr import parse_tokens
 
 
 class EvidenceFixes(unittest.TestCase):

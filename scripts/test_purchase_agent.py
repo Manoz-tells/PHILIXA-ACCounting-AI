@@ -5,12 +5,14 @@ from unittest.mock import patch,AsyncMock
 from xml.etree.ElementTree import SubElement,Element
 from sqlalchemy import select,func
 from fastapi import HTTPException
-from app.services import tally_purchase_history as history,purchase_message as message,purchase_agent as agent
-from app.services import purchase_draft_service as drafts,purchase_native_context as native,tally_sync as sync
+from app.services.tally import tally_purchase_history as history
+from app.services.purchase import purchase_message as message, purchase_agent as agent
+from app.services.purchase import purchase_draft_service as drafts, purchase_native_context as native
+from app.services.tally import tally_sync as sync
 from app.models.purchase_agent import PurchaseGraphCheckpoint,PurchaseHistoryCache
-from app.services.purchase_conversation import Reply
-from app.services.tally_connector import TallyError
-from app.services.purchase_identity import exact_master,master_identity
+from app.services.purchase.purchase_conversation import Reply
+from app.services.tally.tally_connector import TallyError
+from app.services.purchase.purchase_identity import exact_master,master_identity
 import scripts.test_gst_purchase as fixture
 
 
@@ -208,7 +210,7 @@ class Durable(unittest.IsolatedAsyncioTestCase):
     async def test_checkpoint_restart_resumes_pending_node(self):
         from langgraph.graph import StateGraph,END
         from typing import TypedDict
-        from app.services.purchase_checkpoint import PurchaseSaver
+        from app.services.purchase.purchase_checkpoint import PurchaseSaver
         from app.database.session import AsyncSessionLocal
         class S(TypedDict):
             value:str

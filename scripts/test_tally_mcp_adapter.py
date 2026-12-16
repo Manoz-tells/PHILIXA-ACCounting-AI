@@ -6,8 +6,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from xml.etree import ElementTree as ET
 import pytest
 from jsonschema import Draft202012Validator
-from app.services.tally_connector import TallyError
-from app.services.tally_mcp import CONTRACTS, PIN, validate_arguments
+from app.services.tally.tally_connector import TallyError
+from app.services.tally.tally_mcp import CONTRACTS, PIN, validate_arguments
 from helper.mcp_runtime import ReadGateway, StdioClient, scope_envelope
 
 ROOT=Path(__file__).resolve().parents[1]

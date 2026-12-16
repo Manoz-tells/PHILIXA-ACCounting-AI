@@ -9,9 +9,9 @@ from unittest.mock import AsyncMock, patch
 from xml.etree import ElementTree as ET
 from sqlalchemy import select, delete
 from fastapi import HTTPException
-from app.services import tally_customer_codec as codec, tally_customer as service, tally_sync as sync, tally_sync_protocol as protocol
-from app.services import business_command_service as commands, portfolio_copilot_service as graph
-from app.services.tally_connector import TallyError, TallyRejected, value, name
+from app.services.tally import tally_customer_codec as codec, tally_customer as service, tally_sync as sync, tally_sync_protocol as protocol
+from app.services.routing import business_command_service as commands, portfolio_copilot_service as graph
+from app.services.tally.tally_connector import TallyError, TallyRejected, value, name
 from app.models.tally import TallyAction, TallyCustomerLink
 from app.models.client import Client
 from scripts.test_tally import node

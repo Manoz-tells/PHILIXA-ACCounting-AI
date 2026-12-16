@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch,AsyncMock
 from types import SimpleNamespace
-from app.services.task_queue_health import annotate
+from app.services.agent.task_queue_health import annotate
 
 
 class QueueHealth(unittest.IsolatedAsyncioTestCase):

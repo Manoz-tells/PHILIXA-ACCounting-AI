@@ -1,11 +1,11 @@
 import unittest
 from types import SimpleNamespace
 from datetime import datetime,timezone
-from app.services.task_agent_service import view
+from app.services.agent.task_agent_service import view
 
 class Presentation(unittest.TestCase):
     def test_stock_read_intent_does_not_include_stock_changes(self):
-        from app.services.task_agent_service import stock_read_question
+        from app.services.agent.task_agent_service import stock_read_question
         self.assertTrue(stock_read_question('stock kitna hai'))
         self.assertTrue(stock_read_question('Cement stock check karo'))
         self.assertTrue(stock_read_question('सभी सामान का स्टॉक बताओ'))

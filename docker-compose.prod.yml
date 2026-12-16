@@ -64,6 +64,7 @@ services:
       - PHILIXA_MINIO_URL=minio:9000
       - PYTHONUTF8=1
       - PHILIXA_PURCHASE_REPORT_ENABLED=1
+      - PHILIXA_MCP_READ_ENABLED=1
     depends_on:
       db:
         condition: service_healthy

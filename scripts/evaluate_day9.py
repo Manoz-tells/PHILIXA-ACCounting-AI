@@ -13,10 +13,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock,patch
 import pymupdf
 from PIL import Image
-from app.services import invoice_extraction as extraction,tally_gst_purchase as gst
-from app.services.bill_evaluation_service import flatten,equivalent
-from app.services.local_invoice_ocr import extract_local_photo,parse_tokens
-from app.services.tally_connector import tag,parse_xml,TallyError
+from app.services.ocr import invoice_extraction as extraction
+from app.services.tally import tally_gst_purchase as gst
+from app.services.purchase.bill_evaluation_service import flatten,equivalent
+from app.services.ocr.local_invoice_ocr import extract_local_photo,parse_tokens
+from app.services.tally.tally_connector import tag,parse_xml,TallyError
 import scripts.test_gst_purchase as masters
 
 SOURCE=Path('scripts/fixtures/day9/golden.json');OUT=Path('data/day9')
@@ -62,7 +63,7 @@ def make_pdf(bill,alternate=False):
     result=doc.tobytes(garbage=4,deflate=True);doc.close();return result
 
 def fingerprint_sources():
-    files=[SOURCE,Path(__file__),Path('scripts/test_gst_purchase.py'),*[Path('app/services')/name for name in ('invoice_extraction.py','invoice_source_quality.py','local_invoice_ocr.py','purchase_draft_service.py','tally_gst_purchase.py','purchase_identity.py','bill_evaluation_service.py')]]
+    files=[SOURCE,Path(__file__),Path('scripts/test_gst_purchase.py'),*[Path(p) for p in ('app/services/ocr/invoice_extraction.py','app/services/ocr/invoice_source_quality.py','app/services/ocr/local_invoice_ocr.py','app/services/purchase/purchase_draft_service.py','app/services/tally/tally_gst_purchase.py','app/services/purchase/purchase_identity.py','app/services/purchase/bill_evaluation_service.py')]]
     return {str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
 
 async def ocr_runtime():
@@ -120,8 +121,8 @@ def mapping_cases():
         'supplier:approved seller alias':{'target':'Supplier'},'item:approved cement alias':{'target':'Cement'}}))
     alias_ok=resolved['party_name']=='Supplier' and resolved['lines'][0]['item_name']=='Cement' and len(resolved['approved_aliases'])==2
     rows.append(dict(id='explicit-approved-alias',expected_automatic_identity=True,actual_automatic_identity=alias_ok,passed=alias_ok))
-    from app.services.purchase_memory_service import binding_valid
-    from app.services.purchase_identity import master_identity,master_fingerprint
+    from app.services.purchase.purchase_memory_service import binding_valid
+    from app.services.purchase.purchase_identity import master_identity,master_fingerprint
     catalog=masters.catalog();item=catalog['items'][0]
     approved=SimpleNamespace(kind='item',target='Cement',master_identity=master_identity(item),fingerprint=master_fingerprint(item))
     item.find('BASEUNITS').text='pcs';valid=binding_valid(approved,catalog)

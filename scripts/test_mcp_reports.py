@@ -1,8 +1,8 @@
 import json
 import unittest
-from app.services.tally_connector import TallyError
-from app.services.tally_mcp_reports import dates,display,report_catalog,LABELS
-from app.services.tally_mcp import CONTRACTS
+from app.services.tally.tally_connector import TallyError
+from app.services.tally.tally_mcp_reports import dates,display,report_catalog,LABELS
+from app.services.tally.tally_mcp import CONTRACTS
 
 def reply(value):return {'content':[{'type':'text','text':json.dumps(value)}]}
 

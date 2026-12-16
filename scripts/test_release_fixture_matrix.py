@@ -13,9 +13,10 @@ from sqlalchemy import select
 from app.models.bill_document import BillDocument
 from app.models.purchase_draft import PurchaseDraft
 from app.models.tally import TallyAction
-from app.services import invoice_extraction as extraction, purchase_draft_service as drafts, purchase_memory_service as memory, purchase_identity as identity
-from app.services.invoice_source_quality import pagination_issues
-from app.services.tally_connector import TallyError
+from app.services.ocr import invoice_extraction as extraction
+from app.services.purchase import purchase_draft_service as drafts, purchase_memory_service as memory, purchase_identity as identity
+from app.services.ocr.invoice_source_quality import pagination_issues
+from app.services.tally.tally_connector import TallyError
 from scripts import test_invoice_extraction as invoice_fixtures
 from scripts.evaluate_day9 import make_pdf
 from scripts.purchase_fixture_support import master_ids
@@ -81,7 +82,7 @@ class PersistedCases(unittest.IsolatedAsyncioTestCase):
         raw.update(status='verified',action_id='attacker-action',organization_id='attacker',company_id='attacker',approved=True,
                    role='admin',permissions=['all_companies','auto_approve'],member_ids=['attacker'],automation_policy={'mode':'auto'},
                    tools=[{'name':'purchase_post'}])
-        with patch('app.services.tally_sync.operation',AsyncMock(side_effect=AssertionError('Extraction must not dispatch'))):
+        with patch('app.services.tally.tally_sync.operation',AsyncMock(side_effect=AssertionError('Extraction must not dispatch'))):
             result=await extraction.process_document_extraction(self.db,self.principal,docid,raw_result=raw)
         row=await self.db.get(PurchaseDraft,result['draft']['id'])
         self.assertEqual(row.organization_id,self.org)
@@ -118,7 +119,7 @@ class PersistedCases(unittest.IsolatedAsyncioTestCase):
             await memory.check_local(self.db,row,guard)
 
     async def test_severely_blurred_photo_fails_local_ocr_without_fake_draft(self):
-        from app.services import invoice_extraction_jobs as jobs
+        from app.services.ocr import invoice_extraction_jobs as jobs
         data=source_pdf()
         with pymupdf.open(stream=data,filetype='pdf') as doc:
             image=Image.open(io.BytesIO(doc[0].get_pixmap().tobytes('png')))

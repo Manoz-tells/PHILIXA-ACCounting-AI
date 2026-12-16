@@ -3,8 +3,9 @@ import copy,unittest
 from unittest.mock import patch,AsyncMock
 from fastapi import HTTPException
 from scripts import test_gst_purchase as fixtures
-from app.services import purchase_draft_service as drafts,tally_gst_purchase as gst
-from app.services.tally_connector import TallyError
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.tally import tally_gst_purchase as gst
+from app.services.tally.tally_connector import TallyError
 
 class MasterEvidence(unittest.TestCase):
     def test_supplier_registration_type_and_historical_gstin_are_required(self):
@@ -51,7 +52,7 @@ class PreviewEvidence(fixtures.Durable):
         data=fixtures.content();data['lines'][0]['gst_rate']=None
         created=await drafts.create_draft(self.db,self.principal,drafts.DraftCreate(company_id=self.company.id,content=data))
         row=await drafts.scoped_draft(self.db,self.principal,created['id']);before=copy.deepcopy(row.content)
-        with patch('app.services.purchase_tax_service.preview_gst',AsyncMock(side_effect=AssertionError('Unverified rate reached preview compiler'))):
+        with patch('app.services.purchase.purchase_tax_service.preview_gst',AsyncMock(side_effect=AssertionError('Unverified rate reached preview compiler'))):
             with self.assertRaises(HTTPException) as caught:
                 await drafts.preview_draft(self.db,self.principal,row.id,drafts.DraftPreview(revision=0))
         self.assertEqual(caught.exception.status_code,422)
@@ -59,22 +60,22 @@ class PreviewEvidence(fixtures.Durable):
 
 class MasterWriteBoundary(unittest.IsolatedAsyncioTestCase):
     def test_review_registry_exposes_only_master_preview_contract(self):
-        from app.services.task_agent_tools import registry
+        from app.services.agent.task_agent_tools import registry
         with patch.dict('os.environ',{'PHILIXA_TASK_AGENT_REVIEW_ONLY':'1'}):
             tools=registry(None,None,'isolated-company',{'outcome':'draft'})
         tool=next(tool for tool in tools if tool.name=='create_tally_masters')
         self.assertEqual(tool.effect,'draft');self.assertIn('Never imports or approves',tool.description)
 
     async def test_compatibility_entry_only_prepares_durable_preview(self):
-        from app.services import tally_master_service as masters
+        from app.services.tally import tally_master_service as masters
         result={'preview':{'token':'a'*32}}
-        with patch('app.services.master_creation_service.prepare',AsyncMock(return_value=result)) as prepare:
+        with patch('app.services.purchase.master_creation_service.prepare',AsyncMock(return_value=result)) as prepare:
             self.assertEqual(await masters.create_missing_masters_in_tally(None,None,'a'*32),result)
         prepare.assert_awaited_once_with(None,None,'a'*32,True,True,None)
 
 from decimal import Decimal,ROUND_HALF_UP
-from app.services.tally_connector import name
-from app.services import purchase_agent, purchase_message
+from app.services.tally.tally_connector import name
+from app.services.purchase import purchase_agent, purchase_message
 
 # These exercise source-grounding/application contracts with labelled structured
 # outputs. They deliberately do NOT claim to measure live LLM understanding.

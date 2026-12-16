@@ -3,7 +3,7 @@ import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
-from app.services import task_agent_model as model
+from app.services.agent import task_agent_model as model
 
 
 class ModelTests(unittest.IsolatedAsyncioTestCase):

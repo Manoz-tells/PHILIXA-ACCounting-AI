@@ -10,8 +10,8 @@ from sqlalchemy import delete, update
 from app.database.session import AsyncSessionLocal
 from app.models.organization import Organization
 from app.models.tally import TallyReadCompany, TallyDevice
-from app.services import tally_stock as stock, tally_bridge as bridge
-from app.services import business_command_service as commands, portfolio_copilot_service as graph
+from app.services.tally import tally_stock as stock, tally_bridge as bridge
+from app.services.routing import business_command_service as commands, portfolio_copilot_service as graph
 from app.api.v1 import routes_tally_bridge as routes
 from app.core.redis import get_redis_client, close_redis_pool
 
@@ -23,7 +23,7 @@ class Reads(unittest.IsolatedAsyncioTestCase):
         stamp=stock.datetime.now(stock.ZoneInfo('Asia/Kolkata')).date().isoformat()
         capture=AsyncMock(return_value={'identity':company.identity,'as_of':stamp,'items':[
             {'item':'Cement','unit':'bags','quantity':'30','raw_quantity':'30 bags','limitation':None}]})
-        with patch('app.services.tally_sync.capture_snapshot',capture), patch.object(bridge,'request_job',side_effect=AssertionError('No legacy unfiltered job')):
+        with patch('app.services.tally.tally_sync.capture_snapshot',capture), patch.object(bridge,'request_job',side_effect=AssertionError('No legacy unfiltered job')):
             result=await stock.read_stock(self.db,self.owner,commands.ParsedCommand(intent='stock_read',company_id=company.id,item_name='*'))
         capture.assert_awaited_once()
         self.assertEqual(result['stock_results'][0]['data_source'],'live')
@@ -33,7 +33,7 @@ class Reads(unittest.IsolatedAsyncioTestCase):
         company=self.rows[0]
         await self.db.execute(update(TallyReadCompany).where(TallyReadCompany.id==company.id).values(enabled=False))
         await self.db.commit()
-        with patch('app.services.tally_sync.capture_snapshot',AsyncMock()) as capture:
+        with patch('app.services.tally.tally_sync.capture_snapshot',AsyncMock()) as capture:
             with self.assertRaises(stock.TallyError):
                 await stock.read_complete_stock(company)
             capture.assert_not_called()

@@ -7,9 +7,10 @@ from unittest.mock import patch,AsyncMock
 from xml.etree import ElementTree as ET
 from fastapi import HTTPException
 from pydantic import ValidationError
-from app.services import tally_sync as sync,tally_sync_protocol as protocol,purchase_draft_service as drafts
-from app.services import tally_multi_purchase as multi
-from app.services.tally_connector import TallyError,TallyRejected
+from app.services.tally import tally_sync as sync, tally_sync_protocol as protocol
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.tally import tally_multi_purchase as multi
+from app.services.tally.tally_connector import TallyError,TallyRejected
 from app.models.tally import TallyAction
 import scripts.test_tally_sync as fixtures
 
@@ -89,7 +90,7 @@ class MultiDrafts(unittest.IsolatedAsyncioTestCase):
         await fixtures.DurableTests.asyncSetUp(self)
         from scripts.purchase_fixture_support import master_ids
         await master_ids(self.db,self.company.id)
-        guard=patch('app.services.purchase_memory_service.live_check',AsyncMock())
+        guard=patch('app.services.purchase.purchase_memory_service.live_check',AsyncMock())
         guard.start();self.addCleanup(guard.stop)
     asyncTearDown=fixtures.DurableTests.asyncTearDown
 

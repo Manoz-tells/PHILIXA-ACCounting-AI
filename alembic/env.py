@@ -23,6 +23,7 @@ from app.models import (  # noqa: F401
     organization,
     organization_membership,
     risk_signal,
+    tally_warehouse,
     user,
     user_session,
     workspace_invite,

@@ -21,9 +21,9 @@ import psutil
 import pystray
 from PIL import Image, ImageDraw
 from helper.runtime import HOME, VERSION, EXE, register_startup, remove_startup, read_settings, write_settings, milestone, backoff, TASK
-from app.services.tally_connector import local_operation, TallyError
-from app.services.tally_transport import sync_client, async_client, tls_context
-from app.services.tally_sync_protocol import execute_sync, OPERATIONS, PROTOCOL_VERSION
+from app.services.tally.tally_connector import local_operation, TallyError
+from app.services.tally.tally_transport import sync_client, async_client, tls_context
+from app.services.tally.tally_sync_protocol import execute_sync, OPERATIONS, PROTOCOL_VERSION
 
 from helper.package_runtime import is_packaged, startup_state, startup_enabled
 from helper.network_diagnostics import record_failure
@@ -256,8 +256,15 @@ def execute_unlocked(job, port):
         from datetime import date
         date.fromisoformat(job['as_of']);parameters['as_of']=job['as_of']
     elif operation=='purchase_history_read':
-        from app.services.tally_purchase_history import validate_query
+        from app.services.tally.tally_purchase_history import validate_query
         parameters['payload']=validate_query(job.get('payload'))
+        parameters.update(generation=job.get('generation'),page=job.get('page'))
+    elif operation=='alter_sync_delta':
+        from app.services.tally.tally_warehouse_sync import validate_alter_sync_payload
+        parameters['payload']=validate_alter_sync_payload(job.get('payload') or {}) if job.get('generation') is None else (job.get('payload') or {})
+        parameters.update(generation=job.get('generation'),page=job.get('page'))
+    elif operation=='alter_guid_reconcile':
+        parameters['payload']=job.get('payload') or {}
         parameters.update(generation=job.get('generation'),page=job.get('page'))
     elif operation=='invoice_reference_check':
         if not isinstance(job.get('payload'),dict):raise ValueError('Invalid invoice evidence')
@@ -284,7 +291,7 @@ class Connect:
         milestone('window_created')
         self.root.geometry('540x460'); self.stop = threading.Event(); self.connected = False; self.busy=False
         self.lifecycle_lock=threading.RLock()
-        self.closing=False; self.pending_until=0; self.last_health=0; self.health={}
+        self.closing=False; self.pending_until=0; self.last_health=0; self.health={}; self._approved_companies=[]
         self.settings = read_settings()
         self.pending_until=time.monotonic()+max(0,self.settings.get('pair_expires_at',0)-time.time())
         self.installer=getattr(sys,'frozen',False) and not is_packaged() and Path(sys.executable).resolve()!=EXE.resolve()
@@ -480,10 +487,30 @@ class Connect:
                 'tally_state':state,'error_code':None if state=='available' else 'tally_closed' if state=='closed' else 'http_unreachable',
                 'companies':[{'identity':c['identity'],'reachable':(c['identity'],c['name']) in present} for c in approved]}
 
+    def _heartbeat_loop(self, url, secret):
+        """Send periodic Tally health diagnostics without blocking job pickup."""
+        try:
+            with sync_client(timeout=15, headers={'Authorization': 'Bearer ' + secret}, follow_redirects=False) as hb_client:
+                while not self.stop.is_set():
+                    try:
+                        approved = list(self._approved_companies or [])
+                        self.health = self.check_health(approved)
+                        hb_client.post(url + '/helper/heartbeat', json=self.health).raise_for_status()
+                        if is_packaged() and self.health.get('tally_state') == 'available' and self.health.get('companies') and all(c['reachable'] for c in self.health['companies']):
+                            from helper.legacy_retirement import retire_after_verified_read
+                            try: retire_after_verified_read(HOME, TASK, startup_enabled(self.health['startup_state']))
+                            except Exception: milestone('legacy_retirement_pending')
+                    except Exception:
+                        pass
+                    self.stop.wait(20)
+        except Exception:
+            pass
+
     def poll(self,url,secret):
         try:
             failures=0
-            with sync_client(timeout=15,headers={'Authorization':'Bearer '+secret},follow_redirects=False) as client:
+            threading.Thread(target=self._heartbeat_loop, args=(url, secret), daemon=True).start()
+            with sync_client(timeout=20,headers={'Authorization':'Bearer '+secret},follow_redirects=False) as client:
                 while not self.stop.is_set():
                     try:
                         response = client.get(url+'/helper/jobs',params={'protocol_version':PROTOCOL_VERSION})
@@ -493,18 +520,11 @@ class Connect:
                             self.pairing_rejected = True
                             self.notify('Pairing expired or revoked. Generate a new code and explicitly replace the PC on Philixa.');milestone('pairing_required');break
                         response.raise_for_status(); failures=0;self.pending_until=0;envelope=response.json();job = envelope['job']
-                        if not job and time.monotonic()-self.last_health>20:
-                            self.health=self.check_health(envelope.get('approved_companies',[]))
-                            client.post(url+'/helper/heartbeat',json=self.health).raise_for_status()
-                            if is_packaged() and self.health.get('tally_state') == 'available' and self.health.get('companies') and all(c['reachable'] for c in self.health['companies']):
-                                from helper.legacy_retirement import retire_after_verified_read
-                                try: retire_after_verified_read(HOME, TASK, startup_enabled(self.health['startup_state']))
-                                except Exception: milestone('legacy_retirement_pending')
-                            self.last_health=time.monotonic()
+                        self._approved_companies = envelope.get('approved_companies', [])
                         if not job:
                             if not self.health.get('startup_configured'):self.notify('Connector online; startup is off. Check Windows Startup Apps.' if is_packaged() else 'Connector online; automatic startup not configured. Run the installer to complete setup.')
                             else:self.notify('Connector online. '+{'closed':'Tally closed; waiting automatically.','available':'Tally reachable.','unreachable':'Enable Tally HTTP server; retry is automatic.'}.get(self.health.get('tally_state'),'Checking Tally…'))
-                            self.stop.wait(2);continue
+                            self.stop.wait(0.05);continue
                         if job.get('device_id') != envelope['device_id']: raise ValueError('Wrong device job')
                         ports, running = candidates(); ports = [self.settings['port']] if self.settings.get('port') else ports
                         result = None
@@ -596,8 +616,8 @@ if __name__ == '__main__':
     elif '--history-self-test' in sys.argv:
         # Synthetic catalog/vouchers only; never contacts or writes to Tally.
         from xml.etree import ElementTree as ET
-        from app.services.tally_purchase_history import normalise_vouchers,validate_query
-        from app.services.tally_connector import tag
+        from app.services.tally.tally_purchase_history import normalise_vouchers,validate_query
+        from app.services.tally.tally_connector import tag
         result={}
         try:
             supplier=ET.Element('LEDGER',NAME='Supplier');tag(supplier,'GUID','supplier-test');tag(supplier,'PARENT','Sundry Creditors')
@@ -618,7 +638,7 @@ if __name__ == '__main__':
         import tempfile,uuid
         from types import SimpleNamespace
         from xml.etree import ElementTree as ET
-        from app.services import tally_master_actions as masters
+        from app.services.tally import tally_master_actions as masters
         result={}
         try:
             async def probe():
@@ -642,9 +662,9 @@ if __name__ == '__main__':
         sys.exit(1 if 'error' in result else 0)
     elif '--receipt-self-test' in sys.argv:
         from xml.etree import ElementTree as ET
-        from app.services.tally_goods_receipt import receipt_xml,verify,RECEIPT_CODEC_CERTIFIED
-        from app.services.tally_receipt_link import linked_xml,verify_tracking
-        from app.services.tally_connector import voucher_xml
+        from app.services.tally.tally_goods_receipt import receipt_xml,verify,RECEIPT_CODEC_CERTIFIED
+        from app.services.tally.tally_receipt_link import linked_xml,verify_tracking
+        from app.services.tally.tally_connector import voucher_xml
         result={}
         try:
             p={'operation':'goods_receipt','company':'Synthetic Test','party':'Supplier','godown':'Main Location','ledger':'Purchase',
@@ -663,8 +683,8 @@ if __name__ == '__main__':
         from xml.etree import ElementTree as ET
         # Packaged Day 7 guard test: only synthetic XML, no HTTP/pairing/write calls.
         from types import SimpleNamespace
-        from app.services.purchase_identity import invoice_guard,check_native
-        from app.services.tally_connector import tag
+        from app.services.purchase.purchase_identity import invoice_guard,check_native
+        from app.services.tally.tally_connector import tag
         result={}
         try:
             supplier=ET.Element('LEDGER',NAME='Supplier');tag(supplier,'GUID','supplier-test');tag(supplier,'PARENT','Sundry Creditors')
@@ -685,15 +705,15 @@ if __name__ == '__main__':
     elif '--gst-self-test' in sys.argv:
         result={}
         try:
-            from app.services.tally_gst_purchase import compile_purchase,validate,gst_xml,verify
-            from app.services.tally_sync_protocol import deserialize_catalog
+            from app.services.tally.tally_gst_purchase import compile_purchase,validate,gst_xml,verify
+            from app.services.tally.tally_sync_protocol import deserialize_catalog
             import xml.etree.ElementTree as ET
             position=sys.argv.index('--gst-self-test')
             fixture=json.loads(Path(sys.argv[position+1]).read_text(encoding='utf-8'))
             catalog=deserialize_catalog(fixture['catalog'])
             payload=compile_purchase(catalog,fixture['content'],fixture['profile'],fixture['config'],fixture['guid'])
             validate(catalog,payload,fixture['config'])
-            from app.services.tally_connector import parse_xml
+            from app.services.tally.tally_connector import parse_xml
             voucher=parse_xml(gst_xml(payload).encode()).find('.//VOUCHER')
             assert verify(voucher,payload)
             voucher.find('LEDGERENTRIES.LIST[2]/AMOUNT').text='-999'
@@ -707,7 +727,7 @@ if __name__ == '__main__':
         result={}
         try:
             from helper.mcp_runtime import ReadGateway,StdioClient
-            from app.services.tally_mcp import CONTRACTS,PIN
+            from app.services.tally.tally_mcp import CONTRACTS,PIN
             bundle=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[1]))/'mcp_bundle'
             with ReadGateway('__packaging_probe__',9000) as gateway,StdioClient(bundle,gateway.url) as child:
                 inventory=child.request('tools/list',{})['tools']

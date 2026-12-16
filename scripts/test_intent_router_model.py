@@ -1,8 +1,8 @@
 import json,unittest
 from types import SimpleNamespace
 from unittest.mock import patch
-from app.services import intent_router_model as model
-from app.services.intent_router import RouteDecision
+from app.services.routing import intent_router_model as model
+from app.services.routing.intent_router import RouteDecision
 
 
 class ModelTests(unittest.IsolatedAsyncioTestCase):
@@ -20,7 +20,7 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         return {'choices':[{'finish_reason':finish,'message':{'content':json.dumps(value)}}],'usage':{'total_tokens':100}}
 
     async def test_existing_bill_action_continues_exact_draft_not_field_read(self):
-        from app.services.intent_router import first_step,validate_evidence
+        from app.services.routing.intent_router import first_step,validate_evidence
         context={'task_id':'a'*32,'draft_id':'b'*32,'can_continue':True,'attachment_document_ids':['c'*32],
                  'attachment_index':[{'drafts':[{'id':'b'*32,'revision':0}]}]}
         for text in ('Is invoice ko Tally entry ke liye prepare karo','Please post this uploaded purchase','is bill ki entry karo'):
@@ -130,8 +130,8 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
     async def test_capability_manifest_is_server_supplied_and_matches_registry(self):
         import ast
         from pathlib import Path
-        from app.services.assistant_capabilities import SUPPORTED_TOOL_NAMES
-        tree=ast.parse(Path('app/services/task_agent_tools.py').read_text(encoding='utf-8'))
+        from app.services.routing.assistant_capabilities import SUPPORTED_TOOL_NAMES
+        tree=ast.parse(Path('app/services/agent/task_agent_tools.py').read_text(encoding='utf-8'))
         actual={n.args[0].value for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='Tool' and n.args and isinstance(n.args[0],ast.Constant)}
         self.assertTrue(set(SUPPORTED_TOOL_NAMES)<=actual)
         body=model.payload('Could you search?',{})
@@ -176,7 +176,7 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         post.assert_not_called()
 
     async def test_master_creation_and_restrictions_semantic_contract(self):
-        from app.services.intent_router import first_step
+        from app.services.routing.intent_router import first_step
         context={'task_id':'a'*32,'draft_id':'b'*32,'can_continue':True,'attachment_index':[]}
         wire=model.WireRoute(intent='master_creation',context_relation='continue_current',
             document_draft_id='b'*32,master_targets=['supplier'])

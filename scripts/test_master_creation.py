@@ -6,8 +6,9 @@ from xml.etree import ElementTree as ET
 from fastapi import HTTPException
 from sqlalchemy import select,func
 from app.models.tally import TallyAction,TallyDevice,TallySnapshot
-from app.services import master_creation_service as service,tally_master_actions as native,purchase_draft_service as drafts,tally_sync as sync,tally_sync_protocol as protocol,tally_bridge as bridge
-from app.services.tally_connector import TallyError,TallyRejected,tag,name
+from app.services.purchase import master_creation_service as service, purchase_draft_service as drafts
+from app.services.tally import tally_master_actions as native, tally_sync as sync, tally_sync_protocol as protocol, tally_bridge as bridge
+from app.services.tally.tally_connector import TallyError,TallyRejected,tag,name
 from scripts import test_tally_sync as fixtures
 
 class Native(unittest.IsolatedAsyncioTestCase):
@@ -96,7 +97,7 @@ class Preview(unittest.IsolatedAsyncioTestCase):
 
     async def test_verified_masters_do_not_complete_the_purchase_task(self):
         from app.models.agent_task import AgentTask
-        from app.services import task_agent_service as tasks
+        from app.services.agent import task_agent_service as tasks
         result=await self.prepare();token=result['preview']['token']
         task=AgentTask(id=uuid.uuid4().hex,organization_id=self.org,user_id=self.user,company_id=self.company.id,
             revision=0,status='needs_approval',request_id=uuid.uuid4().hex,request_hash='f'*64,created_at=sync.now(),updated_at=sync.now(),

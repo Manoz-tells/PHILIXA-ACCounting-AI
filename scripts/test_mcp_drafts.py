@@ -11,10 +11,10 @@ from app.models.organization import Organization
 from app.models.user import User
 from app.models.organization_membership import OrganizationMembership
 from app.models.tally import TallyDevice,TallyReadCompany,TallyAction
-from app.services.business_command_service import ParsedCommand
-from app.services import tally_mcp_service as service,tally_sync as sync
-from app.services.tally_mcp import PIN
-from app.services.tally_connector import TallyError
+from app.services.routing.business_command_service import ParsedCommand
+from app.services.tally import tally_mcp_service as service, tally_sync as sync
+from app.services.tally.tally_mcp import PIN
+from app.services.tally.tally_connector import TallyError
 
 class Drafts(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

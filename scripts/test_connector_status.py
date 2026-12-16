@@ -3,11 +3,11 @@ import json
 import unittest
 from unittest.mock import patch, AsyncMock
 from fastapi import HTTPException
-from app.services.tally_diagnostics import connection_state,live_key
+from app.services.tally.tally_diagnostics import connection_state,live_key
 from app.api.v1 import routes_tally_bridge as routes
 from scripts import test_tally_reads as fixtures
 from app.models.tally import TallyDevice
-from app.services.tally_bridge import digest
+from app.services.tally.tally_bridge import digest
 from app.core.redis import get_redis_client
 
 class StateTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class HeartbeatTests(unittest.IsolatedAsyncioTestCase):
         self.device.credential_hash=digest('replaced');await self.db.commit()
         self.assertEqual((await routes.helper_status(self.owner,self.db))['connection_state'],'update_required')
     async def test_failed_stock_read_never_marks_setup_complete(self):
-        from app.services.tally_connector import TallyError
+        from app.services.tally.tally_connector import TallyError
         await self.online();await routes.heartbeat(self.body(),self.device,self.db)
         with patch.object(routes,'transport',new=AsyncMock(side_effect=TallyError('unavailable'))):
             with self.assertRaises(HTTPException):await routes.check_setup(self.owner,self.db)

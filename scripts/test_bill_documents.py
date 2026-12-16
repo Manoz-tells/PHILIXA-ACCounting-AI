@@ -12,8 +12,9 @@ from PIL import Image
 import pymupdf
 from app.models.bill_document import BillDocument,DocumentBatchItem
 from app.database.session import AsyncSessionLocal
-from app.services import bill_document_service as docs,document_storage as storage
-from app.services.document_validation import inspect,RejectedDocument
+from app.services.purchase import bill_document_service as docs
+from app.services.ocr import document_storage as storage
+from app.services.ocr.document_validation import inspect,RejectedDocument
 from app.jobs import document_jobs as jobs
 from app.api.v1 import routes_bill_documents as routes
 import scripts.test_tally_sync as fixtures
@@ -31,7 +32,7 @@ def pdf(pages=1,password=False):
 
 class DocumentTests(unittest.IsolatedAsyncioTestCase):
     async def ready_with_draft(self):
-        from app.services import purchase_draft_service as drafts
+        from app.services.purchase import purchase_draft_service as drafts
         from app.models.purchase_draft import PurchaseDraft
         result=await self.upload();docid=result['document']['id']
         await jobs.validate_bill_document({},docid)
@@ -40,7 +41,7 @@ class DocumentTests(unittest.IsolatedAsyncioTestCase):
         return docid,row
 
     async def test_trash_restore_durable_source_and_draft_visibility(self):
-        from app.services import purchase_draft_service as drafts,purchase_review_service as review
+        from app.services.purchase import purchase_draft_service as drafts, purchase_review_service as review
         docid,draft=await self.ready_with_draft();draftid=draft.id
         original=await docs.original_bytes(await docs.document_for(self.db,self.principal,docid))
         await docs.set_trash(self.db,self.principal,docid)

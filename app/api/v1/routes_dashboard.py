@@ -24,7 +24,7 @@ from app.schemas.dashboard import (
     TeamPerformanceResponse,
 )
 from app.schemas.portfolio_copilot import CopilotRequest, CopilotResponse
-from app.services.portfolio_copilot_service import process_copilot_query
+from app.services.routing.portfolio_copilot_service import process_copilot_query
 
 router = APIRouter(
     prefix="/dashboard",

@@ -7,8 +7,9 @@ from zoneinfo import ZoneInfo
 from unittest.mock import patch,AsyncMock
 from xml.etree import ElementTree as ET
 from fastapi import HTTPException
-from app.services import tally_count as count,tally_sync as sync,business_command_service as commands
-from app.services.tally_connector import TallyError,value
+from app.services.tally import tally_count as count, tally_sync as sync
+from app.services.routing import business_command_service as commands
+from app.services.tally.tally_connector import TallyError,value
 from app.models.tally import TallyAction
 import scripts.test_tally_sync as fixtures
 from scripts.test_tally import node
@@ -141,7 +142,7 @@ class CountDurable(unittest.IsolatedAsyncioTestCase):
         purchase=await fixtures.DurableTests.preview(self);await sync.confirm_queued(self.db,self.principal,purchase)
         with self.assertRaises(HTTPException):await count.review(self.db,self.principal,a)
     async def test_actual_graph_routes_count_without_history(self):
-        from app.services import portfolio_copilot_service as graph
+        from app.services.routing import portfolio_copilot_service as graph
         p=commands.ParsedCommand(intent='stock_count_set',company_id=self.company.id,item_name='Cement',target_quantity='0',unit='bags',counted_at=datetime.now(ZoneInfo('Asia/Kolkata')),reason='Physical count')
         self.assertEqual(graph.business_route({'parsed':p.model_dump()}),'tally_tool')
         with patch.object(commands,'plan_command',AsyncMock(return_value=p)),patch('app.services.ask_client_service.AskClientService',side_effect=AssertionError('RAG forbidden')):

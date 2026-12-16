@@ -5,7 +5,8 @@ from sqlalchemy import select
 from fastapi import HTTPException
 from app.models.tally import TallyAction
 from app.models.purchase_draft import PurchaseDraft
-from app.services import purchase_draft_service as drafts,goods_receipt_service as receipts,goods_receipt_link_service as links,tally_sync as sync,purchase_tax_service as tax
+from app.services.purchase import purchase_draft_service as drafts, goods_receipt_service as receipts, goods_receipt_link_service as links, purchase_tax_service as tax
+from app.services.tally import tally_sync as sync
 import scripts.test_gst_purchase as fixture
 
 class Linkage(unittest.IsolatedAsyncioTestCase):
@@ -19,7 +20,7 @@ class Linkage(unittest.IsolatedAsyncioTestCase):
         await receipts.begin(self.db,self.principal,row)
         data=copy.deepcopy(receipts.receipt(row));data.update(received_on=c['entry_date'],rate_basis='tax_exclusive')
         await receipts.persist(self.db,self.principal,row,data,'receipt_updated')
-        from app.services.purchase_memory_service import catalog_for
+        from app.services.purchase.purchase_memory_service import catalog_for
         preview=await receipts.preview(self.db,self.principal,row,await catalog_for(self.db,self.company))
         self.assertFalse(preview['preview']['can_confirm'])
         action=await self.db.get(TallyAction,preview['preview']['token'])
@@ -41,7 +42,7 @@ class Linkage(unittest.IsolatedAsyncioTestCase):
         await links.guard(self.db,action)
         self.assertEqual(action.preconditions['receipt_link']['tracking'],native.payload['tracking'])
         self.assertIn('TRACKINGNUMBER',action.xml_payload)
-        from app.services import tally_goods_receipt as codec
+        from app.services.tally import tally_goods_receipt as codec
         with patch.object(codec,'RECEIPT_CODEC_CERTIFIED',False):
             with self.assertRaises(HTTPException):await sync.confirm_queued(self.db,self.principal,action)
         self.assertEqual(action.status,'preview')
@@ -55,7 +56,7 @@ class Linkage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(e.exception.status_code,422)
     async def test_old_helper_cannot_receive_new_receipt_operations(self):
         from app.models.tally import TallyDevice
-        from app.services import tally_bridge as bridge,tally_goods_receipt as codec
+        from app.services.tally import tally_bridge as bridge, tally_goods_receipt as codec
         from app.api.v1 import routes_tally_bridge as routes
         from scripts.test_purchase_memory_bridge import redis_client
         original,action,_=await self.prepare()

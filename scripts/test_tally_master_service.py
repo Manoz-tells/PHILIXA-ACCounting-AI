@@ -3,8 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from xml.etree import ElementTree as ET
-from app.services.tally_connector import parse_xml, TallyError
-from app.services.tally_master_codec import (
+from app.services.tally.tally_connector import parse_xml, TallyError
+from app.services.tally.tally_master_codec import (
     CREDITOR_GROUP,
     clean_stock_name,
     normalize_unit,
@@ -14,8 +14,8 @@ from app.services.tally_master_codec import (
     build_stock_item_message,
     batch_masters_xml,
 )
-from app.services.intent_router import RouteDecision, fast_route, first_step
-from app.services.tally_master_service import create_missing_masters_in_tally
+from app.services.routing.intent_router import RouteDecision, fast_route, first_step
+from app.services.tally.tally_master_service import create_missing_masters_in_tally
 
 
 class TestTallyMasterCodec(unittest.TestCase):
@@ -145,14 +145,14 @@ class TestMasterCreationService(unittest.IsolatedAsyncioTestCase):
             updated_at=None
         )
 
-        with patch("app.services.purchase_draft_service.scoped_draft", AsyncMock(return_value=mock_draft)), \
-             patch("app.services.purchase_draft_service.company_for", AsyncMock(return_value=mock_company)), \
-             patch("app.services.tally_sync.saved_snapshot", AsyncMock(return_value=None)), \
-             patch("app.services.tally_connector.TallyConnector.catalog", AsyncMock(return_value={'ledgers': [], 'units': [], 'items': []})), \
-             patch("app.services.tally_connector.TallyConnector.post", AsyncMock(return_value=ET.fromstring("<RESPONSE><CREATED>3</CREATED><ERRORS>0</ERRORS></RESPONSE>"))), \
-             patch("app.services.tally_sync.refresh_company", AsyncMock(return_value=True)), \
-             patch("app.services.purchase_draft_service.record_event", lambda *a, **k: None), \
-             patch("app.services.purchase_situation.state", AsyncMock(return_value={"proposal": {"content": mock_draft.content}, "issues": [], "can_preview": True})):
+        with patch("app.services.purchase.purchase_draft_service.scoped_draft", AsyncMock(return_value=mock_draft)), \
+             patch("app.services.purchase.purchase_draft_service.company_for", AsyncMock(return_value=mock_company)), \
+             patch("app.services.tally.tally_sync.saved_snapshot", AsyncMock(return_value=None)), \
+             patch("app.services.tally.tally_connector.TallyConnector.catalog", AsyncMock(return_value={'ledgers': [], 'units': [], 'items': []})), \
+             patch("app.services.tally.tally_connector.TallyConnector.post", AsyncMock(return_value=ET.fromstring("<RESPONSE><CREATED>3</CREATED><ERRORS>0</ERRORS></RESPONSE>"))), \
+             patch("app.services.tally.tally_sync.refresh_company", AsyncMock(return_value=True)), \
+             patch("app.services.purchase.purchase_draft_service.record_event", lambda *a, **k: None), \
+             patch("app.services.purchase.purchase_situation.state", AsyncMock(return_value={"proposal": {"content": mock_draft.content}, "issues": [], "can_preview": True})):
 
             result = await create_missing_masters_in_tally(
                 mock_db, mock_principal, "draft_1", create_supplier=True, create_items=True

@@ -21,7 +21,7 @@
   let requestController = null;
   let transcript=[], activeScope=null;
   let conversationId=null, conversationRevision=0, chatSummaries=[], loadingChat=false, restorePromise=null;
-  let saveQueue=Promise.resolve();
+  let saveQueue=Promise.resolve(), pendingSaveKey=null;
   let lastDeletedChat=null, mutatingChat=false;
   let purchaseMeter=null;
   const attachments=window.createChatAttachments?.(input.parentElement,()=>resize());
@@ -135,11 +135,11 @@
   try{browserStorage=window.localStorage;}catch{browserStorage=null;}
   try{legacyStorage=window.sessionStorage;}catch{legacyStorage=null;}
   const store=window.createBusinessChatStore(browserStorage,legacyStorage);
-  const persist=()=>{
+  const persist=(skipServer=false)=>{
     if(!activeScope)return;
     storageWarning=store.write(transcript)?'':'Chat save nahi hui: browser storage unavailable.';
     if(storageWarning)status.textContent=storageWarning;
-    if(!loadingChat&&transcript.length)queueChatSave();
+    if(!skipServer&&!loadingChat&&transcript.length)queueChatSave();
   };
   async function chatApi(path,options={}) {
     const response=await window.fetchWithAuth('/api/v1/business/conversations'+path,options);
@@ -197,9 +197,13 @@
     finally{mutatingChat=false;if(scope===activeScope)renderChatList();}
   }
   function queueChatSave() {
-    const scope=activeScope, id=epoch, snapshot=JSON.parse(JSON.stringify(transcript));
+    const scope=activeScope, id=epoch, key=JSON.stringify([scope, id]);
+    if(pendingSaveKey===key)return;
+    pendingSaveKey=key;
     saveQueue=saveQueue.then(async()=>{
+      if(pendingSaveKey===key)pendingSaveKey=null;
       if(scope!==activeScope||id!==epoch)return;
+      const snapshot=JSON.parse(JSON.stringify(transcript));
       if(!conversationId){
         const created=await chatApi('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({organization_id:JSON.parse(scope).organization_id})});
         if(scope!==activeScope||id!==epoch)return;
@@ -211,7 +215,7 @@
       conversationRevision=updated.revision;
       serverSaveFailed=false;
       chatSummaries=[updated,...chatSummaries.filter(chat=>chat.id!==updated.id)].slice(0,100);renderChatList();
-    }).catch(error=>{if(scope===activeScope&&id===epoch){serverSaveFailed=true;storageWarning=error.message+' Browser copy rakhi gayi hai.';status.textContent=storageWarning;}});
+    }).catch(error=>{if(pendingSaveKey===key)pendingSaveKey=null;if(scope===activeScope&&id===epoch){serverSaveFailed=true;storageWarning=error.message+' Browser copy rakhi gayi hai.';status.textContent=storageWarning;}});
   }
   async function openChat(chatId) {
     const scope=activeScope;
@@ -230,7 +234,7 @@
   const reset = () => {
     purchaseMeter?.select(null);
     attachments?.clear();window.closeChatBillPreviews?.();
-    epoch++; requestController?.abort(); voice.cancel(); busy = false; history = [];
+    epoch++; pendingSaveKey=null; requestController?.abort(); voice.cancel(); busy = false; history = [];
     transcript=[];storageWarning='';serverSaveFailed=false;
     messages.querySelectorAll('audio').forEach(audio => audio.pause());
     audioUrls.forEach(url => URL.revokeObjectURL(url)); audioUrls.clear();
@@ -475,6 +479,7 @@
       return `Aapke live Tally mein **${totalItems} stock items** mile — neeche closing stock ke saath puri list hai:`;
     }
     if (data?.response_kind === 'purchase_history' && Array.isArray(data?.history_summary) && data.history_summary.length) {
+      if (data.ranking_summary?.headline) return data.ranking_summary.headline;
       const supCount = new Set(data.history_summary.map(r => r.supplier).filter(Boolean)).size;
       const itemCount = data.history_summary.length;
       if (data.supplier) return `**${data.supplier}** se purchase summary (${itemCount} ${itemCount === 1 ? 'item' : 'items'}):`;
@@ -492,9 +497,9 @@
     renderRichText(el, text || '');
     return el;
   }
-  function addMessage(text, role, offerConnection = false, restored = null, data = null) {
+  function addMessage(text, role, offerConnection = false, restored = null, data = null, skipServerSave = false) {
     const record=restored||{text,role};
-    if(!restored){transcript.push(record);transcript=transcript.slice(-300);persist();}
+    if(!restored){transcript.push(record);transcript=transcript.slice(-300);persist(skipServerSave);}
     const node = document.createElement('div');
     node.chatRecord=record;
     node.className = 'business-message ' + role;
@@ -543,11 +548,16 @@
     voice.cancel(); welcome.hidden = true; busy = true;
     const id = epoch;
     requestController = new AbortController();
-    if(!inlineNode)addMessage(text, 'user'); input.value = ''; resize();
+    if(!inlineNode)addMessage(text, 'user', false, null, null, true); input.value = ''; resize();
     status.textContent = 'Soch raha hoon…';
     try {
       await saveQueue;
       if(id!==epoch)return;
+      if(!conversationId&&intentRouterEnabled){
+        const created=await chatApi('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({organization_id:JSON.parse(activeScope).organization_id})});
+        if(id!==epoch)return;
+        conversationId=created.id;conversationRevision=created.revision;store.selectConversation(conversationId);
+      }
       let response = await window.fetchWithAuth(pending?'/api/v1/business/purchase-drafts/'+pending.draft_id+'/chat':'/api/v1/business/command', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         signal: requestController.signal,
@@ -582,7 +592,7 @@
       const data = await response.json();
       if (id !== epoch) return;
       if (data?.provider) updateEngineUI(data.provider);
-      const node = inlineNode||addMessage(data.response, 'assistant', false, null, data);
+      const node = inlineNode||addMessage(data.response, 'assistant', false, null, data, true);
       if(inlineNode){
         setMessageText(node, displayTextFor(data, data.response), 'assistant');
         if(node.chatRecord)node.chatRecord.text=data.response;
@@ -591,8 +601,6 @@
       renderTools(node, data, text);
       scroll.scrollTop = scroll.scrollHeight;
       history.push({role:'user',content:text},{role:'assistant',content:data.response.slice(0,4000)});
-      await saveQueue;
-      if(id!==epoch)return;
       history = history.slice(-10); status.textContent = storageWarning;
       if (spoken) {
         status.textContent = 'Jawab ki awaaz bana raha hoon…';

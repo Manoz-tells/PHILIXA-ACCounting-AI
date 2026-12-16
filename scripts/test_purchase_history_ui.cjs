@@ -309,5 +309,13 @@ async function flush() {
   assert.match(chatCss, /\.business-stock-table\s*\{[^}]*min-width:\s*0\s*;/);
   assert.match(chatCss, /\.business-history-table\s*\{[^}]*min-width:\s*0\s*;/);
 
+  // 9. Ranking headline renders prominently above purchase table when ranking_summary is present
+  samplePayload.ranking_summary = { headline: 'Sabse zyada purchase spend **Processor** par hua (**₹1,19,400**).' };
+  input.value = 'SABSE JADA HAMNE KONSA STOCK KHARIDA';
+  await form.listeners.submit({ preventDefault() {} });
+  await flush();
+  const rankedText = get('businessMessages').children.at(-1).querySelector('.business-message-text').textContent;
+  assert.match(rankedText, /Sabse zyada purchase spend Processor par hua/);
+
   console.log('PASS: Purchase history UI card renders Indian ₹ grouping, human dates, partial badges, collapsed bills, safe search and CSV export');
 })();

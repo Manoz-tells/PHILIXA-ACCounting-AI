@@ -2,8 +2,8 @@ import copy
 import json
 import unittest
 from pathlib import Path
-from app.services.local_invoice_ocr import parse_tokens
-from app.services.invoice_extraction import verify_and_match
+from app.services.ocr.local_invoice_ocr import parse_tokens
+from app.services.ocr.invoice_extraction import verify_and_match
 
 
 class RetailInvoice(unittest.TestCase):

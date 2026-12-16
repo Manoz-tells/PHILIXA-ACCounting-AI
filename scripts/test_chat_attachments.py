@@ -7,9 +7,10 @@ from sqlalchemy import select,delete,func
 from app.models.chat_attachment import ChatBillMessage,ChatBillAttachment
 from app.models.agent_task import AgentTask
 from app.models.bill_document import BillDocument
-from app.services import chat_attachments as service,business_conversation_service as chats
-from app.services import purchase_draft_service as drafts
-from app.services.business_command_service import CommandRequest
+from app.services.purchase import chat_attachments as service
+from app.services.routing import business_conversation_service as chats
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.routing.business_command_service import CommandRequest
 from scripts.test_bill_documents import DocumentTests
 
 
@@ -50,7 +51,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_status_never_starts_extraction_and_wait_is_durable(self):
         result=await service.accept(self.db,self.principal,self.request())
         row=await self.db.get(AgentTask,result['task_id']);state=copy.deepcopy(row.state)
-        with patch('app.services.invoice_extraction_jobs.request_extraction',AsyncMock()) as extract:
+        with patch('app.services.ocr.invoice_extraction_jobs.request_extraction',AsyncMock()) as extract:
             await service.source_context(self.db,self.principal,state,self.company.id)
             await chats.read_conversation(self.db,self.principal,self.chat['id'])
             extract.assert_not_awaited()
@@ -61,7 +62,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         draft=await drafts.create_draft(self.db,self.principal,drafts.DraftCreate(company_id=self.company.id,content={'invoice_number':'CHAT-DUMMY','invoice_total':'1167'}))
         from app.models.purchase_draft import PurchaseDraft
         d=await self.db.get(PurchaseDraft,draft['id']);d.document_id=self.doc;await self.db.commit()
-        with patch('app.services.invoice_extraction_jobs.request_extraction',AsyncMock()) as extract:
+        with patch('app.services.ocr.invoice_extraction_jobs.request_extraction',AsyncMock()) as extract:
             state=await service.advance(self.db,self.principal,{'attachment_document_ids':[self.doc]},self.company.id)
             self.assertEqual(state['draft_id'],draft['id']);self.assertIn('1167',state['summary']);extract.assert_not_awaited()
             second=await service.advance(self.db,self.principal,state,self.company.id)
@@ -69,7 +70,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_bill_action_routes_to_same_saved_task_and_replays_without_new_draft(self):
         from app.models.purchase_draft import PurchaseDraft
         from app.models.business_route import BusinessRoute
-        from app.services import business_router as router,intent_router_model as model
+        from app.services.routing import business_router as router, intent_router_model as model
         doc=await self.db.get(BillDocument,self.doc);doc.status='ready';doc.page_count=1;doc.extraction_status='needs_review';await self.db.commit()
         saved=await drafts.create_draft(self.db,self.principal,drafts.DraftCreate(company_id=self.company.id,content={'invoice_number':'LINK-TEST'}))
         draft=await self.db.get(PurchaseDraft,saved['id']);draft.document_id=self.doc;await self.db.commit()
@@ -80,7 +81,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         request=CommandRequest(text='Prepare this saved invoice for entry',conversation_id=self.chat['id'],conversation_revision=1,
                                task_id=task.id,request_id='same-bill-action-123')
         try:
-            with patch('app.services.intent_router_model.classify',side_effect=classify) as classification, patch('app.jobs.task_agent_jobs.principal_for',AsyncMock(return_value=self.principal)):
+            with patch('app.services.routing.intent_router_model.classify',side_effect=classify) as classification, patch('app.jobs.task_agent_jobs.principal_for',AsyncMock(return_value=self.principal)):
                 result=await router.route(self.db,self.principal,request)
                 replay=await router.route(self.db,self.principal,request)
             self.assertEqual(result['task_id'],task.id);self.assertEqual(replay['task_id'],task.id)
@@ -102,7 +103,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_pool_dispatch_and_no_second_extraction(self):
         doc=await self.db.get(BillDocument,self.doc);doc.status='ready';doc.page_count=1;await self.db.commit()
         pool=object();state={'attachment_document_ids':[self.doc]}
-        with patch('app.services.invoice_extraction_jobs.enqueue',AsyncMock()) as enqueue:
+        with patch('app.services.ocr.invoice_extraction_jobs.enqueue',AsyncMock()) as enqueue:
             first=await service.advance(self.db,self.principal,state,self.company.id,queue=pool)
             self.assertEqual(first['status'],'waiting_context')
             enqueue.assert_awaited_once();self.assertIs(enqueue.call_args.args[1],pool)
@@ -120,7 +121,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_removed_source_redacts_authoritative_chat_result(self):
         accepted=await service.accept(self.db,self.principal,self.request())
-        from app.services import bill_document_service as docs
+        from app.services.purchase import bill_document_service as docs
         doc=await self.db.get(BillDocument,self.doc);doc.status='ready';await self.db.commit()
         await docs.set_trash(self.db,self.principal,self.doc)
         with self.assertRaises(HTTPException):await service.tasks.scoped(self.db,self.principal,accepted['task_id'])
@@ -128,8 +129,8 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('data',restored['messages'][1]);self.assertIn('unavailable',restored['messages'][1]['text'])
 
     async def test_router_uses_attachment_index_and_does_not_resume_bill_for_help(self):
-        from app.services import business_router as router
-        from app.services.intent_router import RouteDecision
+        from app.services.routing import business_router as router
+        from app.services.routing.intent_router import RouteDecision
         from app.models.business_route import BusinessRoute
         from app.models.purchase_draft import PurchaseDraft
         doc=await self.db.get(BillDocument,self.doc);doc.status='ready';doc.page_count=2;await self.db.commit()
@@ -148,7 +149,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(context['attachment_index'][0]['drafts']),2)
         self.assertNotIn('content',str(context['attachment_index']))
         decision=RouteDecision(intent='help',relation='switch_topic',handler='direct_reply',reason='semantic',conversational_reply='Main supported stock, reports aur bills mein help kar sakti hoon.')
-        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch('app.jobs.task_agent_jobs.principal_for',AsyncMock(return_value=self.principal)):
+        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.routing.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch('app.jobs.task_agent_jobs.principal_for',AsyncMock(return_value=self.principal)):
             result=await router.route(self.db,self.principal,request)
         self.assertEqual(result['response_kind'],'product_help');self.assertNotIn('attachment_sources',result)
         await self.db.refresh(task);self.assertEqual(task.state,before)
@@ -156,7 +157,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         decision=RouteDecision(intent='document_question',relation='switch_topic',handler='domain_document',
             target_draft_id=target,document_fields=['invoice_total'],reason='semantic')
         follow=request.model_copy(update={'text':'second bill ka total','request_id':'routing-second-bill-123456'})
-        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch('app.jobs.task_agent_jobs.principal_for',AsyncMock(return_value=self.principal)):
+        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.routing.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch('app.jobs.task_agent_jobs.principal_for',AsyncMock(return_value=self.principal)):
             result=await router.route(self.db,self.principal,follow)
         self.assertEqual(result['response_kind'],'document_answer');self.assertEqual(result['draft_id'],target)
         self.assertNotIn('task_id',result);self.assertNotIn('attachment_sources',result)
@@ -165,7 +166,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         await self.db.execute(delete(BusinessRoute).where(BusinessRoute.organization_id==self.org));await self.db.commit()
 
     async def test_bill_field_read_is_scoped_and_does_not_use_tally_history(self):
-        from app.services.task_agent_tools import registry
+        from app.services.agent.task_agent_tools import registry
         doc=await self.db.get(BillDocument,self.doc);doc.status='ready';doc.page_count=1;await self.db.commit()
         draft=await drafts.create_draft(self.db,self.principal,drafts.DraftCreate(company_id=self.company.id,content={'invoice_total':'1167'}))
         from app.models.purchase_draft import PurchaseDraft
@@ -179,7 +180,7 @@ class AttachmentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException):await tool.authorize({'document_id':'f'*32})
 
     async def test_model_context_is_source_index_not_duplicate_ocr_dump(self):
-        from app.services.task_agent_model import planner_context
+        from app.services.agent.task_agent_model import planner_context
         import json
         context=json.loads(planner_context({'attachment_document_ids':[self.doc],'messages':['Is bill ka total?'],
             'attachment_sources':[{'document_id':self.doc,'filename':'dummy.pdf','drafts':[{'id':'d'*32,'revision':4,

@@ -208,7 +208,7 @@ async def live_transcribe(
         return
 
     # Initialize Strategy based on configuration
-    from app.services.live_strategies import LocalTranscriptionSession, DeepgramTranscriptionSession
+    from app.services.voice.live_strategies import LocalTranscriptionSession, DeepgramTranscriptionSession
 
     session = None
     try:

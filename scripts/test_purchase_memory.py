@@ -10,10 +10,11 @@ from app.models.purchase_draft import PurchaseDraft
 from app.models.bill_document import BillDocument
 from app.models.tally import TallyAction,TallySnapshot
 from app.models.purchase_memory import PurchaseInvoiceClaim
-from app.services import purchase_memory_service as memory,purchase_identity as identity,purchase_draft_service as drafts,tally_sync as sync
-from app.services import invoice_extraction as extraction
-from app.services.tally_connector import TallyError,tag
-from app.services.tally_sync_protocol import deserialize_catalog,serialize_catalog
+from app.services.purchase import purchase_memory_service as memory, purchase_identity as identity, purchase_draft_service as drafts
+from app.services.tally import tally_sync as sync
+from app.services.ocr import invoice_extraction as extraction
+from app.services.tally.tally_connector import TallyError,tag
+from app.services.tally.tally_sync_protocol import deserialize_catalog,serialize_catalog
 import scripts.test_tally_sync as fixtures
 from scripts.purchase_fixture_support import master_ids
 
@@ -124,7 +125,7 @@ class NativeDuplicateTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await identity.check_native(connector,'Pilot Test',guard))['status'],'review_required')
     async def test_duplicate_blocks_gst_and_multi_post_before_write(self):
         from scripts.test_tally_sync import node
-        from app.services import tally_gst_purchase as gst,tally_multi_purchase as multi
+        from app.services.tally import tally_gst_purchase as gst, tally_multi_purchase as multi
         supplier=node('LEDGER','Supplier',GUID='supplier-id',PARENT='Sundry Creditors')
         catalog={'ledgers':[supplier],'items':[]};guard=identity.invoice_guard('identity',catalog,CONTENT)
         voucher=node('VOUCHER','',GUID='old',VOUCHERTYPENAME='Purchase',PARTYLEDGERNAME='Supplier',REFERENCE='INV-7',DATE='20261002')
@@ -139,8 +140,8 @@ class LegacyReferenceTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp=fixtures.ProtocolTests.asyncSetUp
     asyncTearDown=fixtures.ProtocolTests.asyncTearDown
     async def test_post_and_reconcile_verify_reference_and_never_resend(self):
-        from app.services import tally_sync_protocol as protocol
-        from app.services.tally_connector import name
+        from app.services.tally import tally_sync_protocol as protocol
+        from app.services.tally.tally_connector import name
         supplier=next(r for r in self.data['ledgers'] if name(r)=='Supplier');tag(supplier,'GUID','supplier-legacy')
         self.p['master_fingerprint']=protocol.fingerprint(self.data,self.p)
         guard=identity.invoice_guard('identity',self.data,dict(party_name='Supplier',invoice_number='LEGACY-7',entry_date=self.p['date']))
@@ -152,10 +153,10 @@ class LegacyReferenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again['status'],'needs_review');self.assertEqual(self.posts,1)
 
     async def test_multi_post_with_real_guard_config_and_reference(self):
-        from app.services import tally_multi_purchase as multi
+        from app.services.tally import tally_multi_purchase as multi
         from scripts.test_multi_purchase import payload
-        from app.services import tally_sync_protocol as protocol
-        from app.services.tally_connector import name
+        from app.services.tally import tally_sync_protocol as protocol
+        from app.services.tally.tally_connector import name
         supplier=next(r for r in self.data['ledgers'] if name(r)=='Supplier');tag(supplier,'GUID','supplier-multi')
         p=payload(self.p);p['master_fingerprint']=multi.fingerprint_multi(self.data,p)
         guard=identity.invoice_guard('identity',self.data,dict(party_name='Supplier',invoice_number='MULTI-7',entry_date=p['date']))
@@ -167,8 +168,8 @@ class GstReferenceTests(unittest.IsolatedAsyncioTestCase):
     async def test_gst_post_with_real_guard_config(self):
         import uuid
         from xml.etree import ElementTree as ET
-        from app.services import tally_gst_purchase as gst
-        from app.services.tally_connector import parse_xml
+        from app.services.tally import tally_gst_purchase as gst
+        from app.services.tally.tally_connector import parse_xml
         import scripts.test_gst_purchase as f
         catalog=f.catalog();content=f.content();config=f.config()
         p=gst.compile_purchase(catalog,content,f.profile(),config,str(uuid.uuid4()))

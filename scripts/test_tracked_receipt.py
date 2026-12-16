@@ -3,8 +3,8 @@ import copy,tempfile,unittest,uuid
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
-from app.services import tally_goods_receipt as receipt,tally_receipt_link as link,tally_gst_purchase as gst
-from app.services.tally_connector import TallyError,tag,parse_xml
+from app.services.tally import tally_goods_receipt as receipt, tally_receipt_link as link, tally_gst_purchase as gst
+from app.services.tally.tally_connector import TallyError,tag,parse_xml
 import scripts.test_gst_purchase as fixture
 
 def payload():

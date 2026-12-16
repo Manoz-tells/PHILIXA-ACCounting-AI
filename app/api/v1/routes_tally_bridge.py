@@ -15,13 +15,13 @@ from app.database.session import get_db
 from app.models.tally import TallyDevice, TallyReadCompany
 from app.models.organization import Organization
 from app.models.organization_membership import OrganizationMembership
-from app.services.tally_business import admin
-from app.services.tally_bridge import digest, consume_result
-from app.services.tally_stock import transport
-from app.services.tally_connector import TallyError
+from app.services.tally.tally_business import admin
+from app.services.tally.tally_bridge import digest, consume_result
+from app.services.tally.tally_stock import transport
+from app.services.tally.tally_connector import TallyError
 from pathlib import Path
 from fastapi.responses import FileResponse
-from app.services.tally_diagnostics import live_key, connection_state
+from app.services.tally.tally_diagnostics import live_key, connection_state
 
 router = APIRouter(prefix='/integrations/tally', tags=['Tally Connect'])
 
@@ -123,7 +123,7 @@ async def claim(body: PairClaim, principal: CurrentPrincipal, db: AsyncSession =
             # Reapproval required on replacement, even if company names coincide.
             rows = (await db.scalars(select(TallyReadCompany).where(TallyReadCompany.organization_id == principal.organization_id))).all()
             for row in rows: row.enabled = False
-            from app.services.tally_sync import invalidate_actions
+            from app.services.tally.tally_sync import invalidate_actions
             await invalidate_actions(db,[row.id for row in rows])
         else:
             device = TallyDevice(id=secrets.token_hex(16), organization_id=principal.organization_id, credential_hash=hashed, revoked=False)
@@ -141,7 +141,7 @@ async def revoke(principal: CurrentPrincipal, db: AsyncSession = Depends(get_db)
     if device:
         device.revoked = True
         rows=list((await db.scalars(select(TallyReadCompany.id).where(TallyReadCompany.device_id==device.id))).all())
-        from app.services.tally_sync import invalidate_actions
+        from app.services.tally.tally_sync import invalidate_actions
         await invalidate_actions(db,rows)
         await db.commit()
         redis = await get_redis_client()
@@ -170,7 +170,7 @@ async def heartbeat(body: ConnectorHealth, device: TallyDevice = Depends(device_
 
 @router.post('/setup/check')
 async def check_setup(principal: CurrentPrincipal, db: AsyncSession = Depends(get_db)):
-    from app.services.tally_stock import resolve_scope, validate_stock_data
+    from app.services.tally.tally_stock import resolve_scope, validate_stock_data
     from types import SimpleNamespace
     rows=await resolve_scope(db,principal,SimpleNamespace(company_id=None,company_query=None))
     if not rows:raise HTTPException(409,'Approve at least one company first')
@@ -209,7 +209,7 @@ async def helper_status(principal: CurrentPrincipal, db: AsyncSession = Depends(
         online = bool(device and await redis.exists('tally:online:' + device.id))
         protocol=None
         if device:
-            for version in range(13,1,-1):
+            for version in range(14,1,-1):
                 if await redis.exists(f'tally:v{version}online:'+device.id):
                     protocol=str(version);break
             if protocol is None:protocol=await redis.get('tally:protocol:'+device.id)
@@ -226,19 +226,20 @@ async def helper_status(principal: CurrentPrincipal, db: AsyncSession = Depends(
             'company_health':company_health,'diagnostics_update_required':bool(device and online and not diagnostics),
             'paired': bool(device), 'online': online, 'can_configure': principal.role in ('owner','admin'),
             'mode': 'paired-helper' if device else 'unpaired', 'device_status': 'online' if online else 'offline',
-            'read_capabilities': ['company_stock']+(['purchase_history'] if protocol in ('10','11','12') else []),
+            'read_capabilities': ['company_stock']+(['purchase_history'] if protocol in ('10','11','12','13') else [])+(['alter_sync'] if protocol == '13' else []),
             'protocol_version':int(protocol) if protocol and str(protocol).isdigit() else 1,
-            'helper_update_required':bool(device and online and protocol not in ('2','3','4','5','6','7','8','9','10','11','12')),
-            'count_helper_update_required':bool(device and online and protocol not in ('3','4','5','6','7','8','9','10','11','12')),
-            'customer_ledger_capable':bool(device and online and protocol in ('6','7','8','9','10','11','12')),
-            'customer_ledger_update_required':bool(device and protocol not in ('6','7','8','9','10','11','12')),
-            'gst_purchase_capable':bool(device and online and protocol in ('8','9','10','11','12')),
-            'gst_purchase_update_required':bool(device and protocol not in ('8','9','10','11','12')),
-            'multi_purchase_capable':bool(device and online and protocol in ('7','8','9','10','11','12')),
-            'multi_purchase_update_required':bool(device and protocol not in ('7','8','9','10','11','12')),
-            'purchase_history_capable':bool(device and online and protocol in ('10','11','12')),
-            'purchase_history_update_required':bool(device and protocol not in ('10','11','12')),
-            'goods_receipt_capable':bool(device and online and protocol in ('11','12')),
+            'helper_update_required':bool(device and online and protocol not in ('2','3','4','5','6','7','8','9','10','11','12','13')),
+            'count_helper_update_required':bool(device and online and protocol not in ('3','4','5','6','7','8','9','10','11','12','13')),
+            'customer_ledger_capable':bool(device and online and protocol in ('6','7','8','9','10','11','12','13')),
+            'customer_ledger_update_required':bool(device and protocol not in ('6','7','8','9','10','11','12','13')),
+            'gst_purchase_capable':bool(device and online and protocol in ('8','9','10','11','12','13')),
+            'gst_purchase_update_required':bool(device and protocol not in ('8','9','10','11','12','13')),
+            'multi_purchase_capable':bool(device and online and protocol in ('7','8','9','10','11','12','13')),
+            'multi_purchase_update_required':bool(device and protocol not in ('7','8','9','10','11','12','13')),
+            'purchase_history_capable':bool(device and online and protocol in ('10','11','12','13')),
+            'purchase_history_update_required':bool(device and protocol not in ('10','11','12','13')),
+            'goods_receipt_capable':bool(device and online and protocol in ('11','12','13')),
+            'alter_sync_capable':bool(device and online and protocol == '13'),
             'distribution': approved_distribution(),
             'installer_url': os.getenv('PHILIXA_CONNECT_INSTALLER_URL') or ('/api/v1/integrations/tally/helper/download?capability=multi_purchase' if device and protocol not in ('7','8','9','10') and installer_path('multi_purchase') else '/api/v1/integrations/tally/helper/download?capability=customer_ledger' if device and protocol not in ('6','7','8','9','10') and installer_path('customer_ledger') else '/api/v1/integrations/tally/helper/download' if installer_path() else None),
             'local_available': os.getenv('PHILIXA_TALLY_ALLOW_LOCAL_READS','0') == '1',
@@ -282,7 +283,7 @@ async def approve(body: CompanyApproval, principal: CurrentPrincipal, db: AsyncS
             db.add(row)
         row.name, row.enabled, row.aliases, row.member_ids = c.name, True, c.aliases, c.member_ids
         row.refresh_requested=True
-    from app.services.tally_sync import invalidate_actions
+    from app.services.tally.tally_sync import invalidate_actions
     await db.flush()
     disabled=list((await db.scalars(select(TallyReadCompany.id).where(TallyReadCompany.organization_id==principal.organization_id,TallyReadCompany.enabled.is_(False)))).all())
     await invalidate_actions(db,disabled)
@@ -291,112 +292,84 @@ async def approve(body: CompanyApproval, principal: CurrentPrincipal, db: AsyncS
 
 @router.get('/helper/jobs')
 async def jobs(protocol_version:int=1, device: TallyDevice = Depends(device_auth), db: AsyncSession = Depends(get_db)):
+    device_id = device.id
+    device_org_id = device.organization_id
+    device_cred_hash = device.credential_hash
     redis = await get_redis_client()
     try:
-        if not await redis.exists('tally:online:'+device.id):
-            rows=(await db.scalars(select(TallyReadCompany).where(TallyReadCompany.device_id==device.id,TallyReadCompany.enabled.is_(True)))).all()
+        was_online = bool(await redis.exists('tally:online:'+device_id))
+        if not was_online:
+            rows=(await db.scalars(select(TallyReadCompany).where(TallyReadCompany.device_id==device_id,TallyReadCompany.enabled.is_(True)))).all()
             for row in rows:row.refresh_requested=True
             await db.commit()
-        await redis.set('tally:online:' + device.id, '1', ex=45)
-        await redis.set('tally:protocol:'+device.id,str(protocol_version),ex=45)
-        if protocol_version>=2:await redis.set('tally:v2online:'+device.id,'1',ex=45)
-        if protocol_version>=3:await redis.set('tally:v3online:'+device.id,'1',ex=45)
-        if protocol_version>=4:await redis.set('tally:v4online:'+device.id,'1',ex=45)
-        if protocol_version>=5:await redis.set('tally:v5online:'+device.id,'1',ex=45)
-        if protocol_version>=6:await redis.set('tally:v6online:'+device.id,'1',ex=45)
-        if protocol_version>=7:await redis.set('tally:v7online:'+device.id,'1',ex=45)
-        if protocol_version>=8:await redis.set('tally:v8online:'+device.id,'1',ex=45)
-        if protocol_version>=9:await redis.set('tally:v9online:'+device.id,'1',ex=45)
-        if protocol_version>=10:await redis.set('tally:v10online:'+device.id,'1',ex=45)
-        if protocol_version>=11:await redis.set('tally:v11online:'+device.id,'1',ex=45)
-        if protocol_version>=12:await redis.set('tally:v12online:'+device.id,'1',ex=45)
-        # Brief polls: no database connection held during a long network wait.
-        queued = await redis.lpop('tally:queue:v2:'+device.id) if protocol_version>=2 else None
-        if protocol_version>=3:
-            newer=await redis.lpop('tally:queue:v3:'+device.id)
-            if newer:
-                if queued:await redis.lpush('tally:queue:v2:'+device.id,queued)
-                queued=newer
-        if protocol_version>=4:
-            newest=await redis.lpop('tally:queue:v4:'+device.id)
-            if newest:
-                if queued:
-                    previous_queue='tally:queue:v3:' if json.loads(queued)['operation'].startswith('stock_count_') else 'tally:queue:v2:'
-                    await redis.lpush(previous_queue+device.id,queued)
-                queued=newest
-        if protocol_version>=5:
-            compiled=await redis.lpop('tally:queue:v5:'+device.id)
-            if compiled:
-                if queued:
-                    op=json.loads(queued)['operation']
-                    previous_queue='tally:queue:v4:' if op=='mcp_read' else 'tally:queue:v3:' if op.startswith('stock_count_') else 'tally:queue:v2:'
-                    await redis.lpush(previous_queue+device.id,queued)
-                queued=compiled
-        if protocol_version>=6:
-            customer_job=await redis.lpop('tally:queue:v6:'+device.id)
-            if customer_job:
-                if queued:
-                    op=json.loads(queued)['operation']
-                    previous_queue='tally:queue:v5:' if op=='mcp_compile' else 'tally:queue:v4:' if op.startswith('mcp_') else 'tally:queue:v3:' if op.startswith('stock_count_') else 'tally:queue:v2:'
-                    await redis.lpush(previous_queue+device.id,queued)
-                queued=customer_job
-        if protocol_version>=7:
-            multi_job=await redis.lpop('tally:queue:v7:'+device.id)
-            if multi_job:
-                if queued:
-                    op=json.loads(queued)['operation']
-                    previous_queue='tally:queue:v6:' if op.startswith('customer_ledger_') else 'tally:queue:v5:' if op=='mcp_compile' else 'tally:queue:v4:' if op.startswith('mcp_') else 'tally:queue:v3:' if op.startswith('stock_count_') else 'tally:queue:v2:'
-                    await redis.lpush(previous_queue+device.id,queued)
-                queued=multi_job
-        if protocol_version>=8:
-            gst_job=await redis.lpop('tally:queue:v8:'+device.id)
-            if gst_job:
-                if queued:
-                    op=json.loads(queued)['operation']
-                    previous_queue='tally:queue:v7:' if op.startswith('purchase_multi_') else 'tally:queue:v6:' if op.startswith('customer_ledger_') else 'tally:queue:v5:' if op=='mcp_compile' else 'tally:queue:v4:' if op.startswith('mcp_') else 'tally:queue:v3:' if op.startswith('stock_count_') else 'tally:queue:v2:'
-                    await redis.lpush(previous_queue+device.id,queued)
-                queued=gst_job
-        if protocol_version>=9:
-            guarded=await redis.lpop('tally:queue:v9:'+device.id)
-            if guarded:
-                if queued:
-                    op=json.loads(queued)['operation']
-                    previous_queue='tally:queue:v8:' if op.startswith('purchase_gst_') else 'tally:queue:v7:' if op.startswith('purchase_multi_') else 'tally:queue:v6:' if op.startswith('customer_ledger_') else 'tally:queue:v5:' if op=='mcp_compile' else 'tally:queue:v4:' if op.startswith('mcp_') else 'tally:queue:v3:' if op.startswith('stock_count_') else 'tally:queue:v2:'
-                    await redis.lpush(previous_queue+device.id,queued)
-                queued=guarded
-        # Do not displace an older operation that has already been popped.
-        if not queued and protocol_version>=10:queued=await redis.lpop('tally:queue:v10:'+device.id)
-        if not queued and protocol_version>=11:queued=await redis.lpop('tally:queue:v11:'+device.id)
-        if not queued and protocol_version>=12:queued=await redis.lpop('tally:queue:v12:'+device.id)
-        if not queued:queued = await redis.lpop('tally:queue:' + device.id)
-        approved=(await db.scalars(select(TallyReadCompany).where(TallyReadCompany.device_id==device.id,TallyReadCompany.enabled.is_(True)))).all()
+        async with redis.pipeline(transaction=False) as pipe:
+            pipe.set('tally:online:' + device_id, '1', ex=45)
+            pipe.set('tally:protocol:' + device_id, str(protocol_version), ex=45)
+            for ver in range(2, 14):
+                if protocol_version >= ver:
+                    pipe.set(f'tally:v{ver}online:' + device_id, '1', ex=45)
+            await pipe.execute()
+
+        approved=(await db.scalars(select(TallyReadCompany).where(TallyReadCompany.device_id==device_id,TallyReadCompany.enabled.is_(True)))).all()
         descriptors=[{'identity':r.identity,'name':r.name} for r in approved]
-        if not queued: return {'device_id':device.id,'job':None,'approved_companies':descriptors}
+        # Release database session/connection back to the pool before Redis long-poll wait.
+        await db.commit()
+
+        priority_queues = []
+        for ver in range(9, 1, -1):
+            if protocol_version >= ver:
+                priority_queues.append(f'tally:queue:v{ver}:{device_id}')
+        for ver in range(10, 14):
+            if protocol_version >= ver:
+                priority_queues.append(f'tally:queue:v{ver}:{device_id}')
+        priority_queues.append('tally:queue:' + device_id)
+
+        wait_seconds = min(12, max(0, int(os.getenv('PHILIXA_BRIDGE_LONGPOLL_SECONDS', '10') or '10'))) if was_online else 0
+        queued = None
+        if wait_seconds > 0 and hasattr(redis, 'blpop'):
+            popped = await redis.blpop(priority_queues, timeout=wait_seconds)
+            if popped:
+                queued = popped[1]
+        else:
+            for qname in priority_queues:
+                queued = await redis.lpop(qname)
+                if queued:
+                    break
+        if isinstance(queued, (bytes, bytearray)):
+            queued = queued.decode('utf-8')
+        if not queued:
+            return {'device_id':device_id,'job':None,'approved_companies':descriptors}
         job = json.loads(queued)
-        if job.get('credential_version') != device.credential_hash: return {'device_id':device.id,'job':None}
-        if not await redis.exists('tally:job:' + job['id']): return {'device_id':device.id,'job':None}
+        if job.get('credential_version') != device_cred_hash: return {'device_id':device_id,'job':None}
+        if not await redis.exists('tally:job:' + job['id']): return {'device_id':device_id,'job':None}
         if job['operation'] != 'discover':
-            permitted = await db.scalar(select(TallyReadCompany.id).where(TallyReadCompany.organization_id == device.organization_id,
-                TallyReadCompany.device_id == device.id, TallyReadCompany.identity == job.get('identity'),
+            permitted = await db.scalar(select(TallyReadCompany.id).where(TallyReadCompany.organization_id == device_org_id,
+                TallyReadCompany.device_id == device_id, TallyReadCompany.identity == job.get('identity'),
                 TallyReadCompany.name == job.get('company'), TallyReadCompany.enabled.is_(True)))
             if not permitted: raise HTTPException(403,'Company approval revoked')
         if job['operation'] not in ('discover','stock') and protocol_version<2:
             raise HTTPException(409,'Helper update required')
         if job['operation']=='purchase_history_read':
             if protocol_version<10:raise HTTPException(409,'History helper update required')
-            from app.services.tally_purchase_history import validate_query
+            from app.services.tally.tally_purchase_history import validate_query
             try:validate_query(job.get('payload'))
             except TallyError:raise HTTPException(403,'History query rejected')
+        if job['operation'] in ('alter_sync_delta','alter_guid_reconcile'):
+            if protocol_version<13:raise HTTPException(409,'AlterID sync helper update required')
+            if job['operation']=='alter_sync_delta' and job.get('generation') is None:
+                from app.services.tally.tally_warehouse_sync import validate_alter_sync_payload
+                try:validate_alter_sync_payload(job.get('payload') or {})
+                except TallyError:raise HTTPException(403,'AlterID sync payload rejected')
         if job['operation'].startswith('stock_count_') and protocol_version<3:
             raise HTTPException(409,'Count helper update required')
         if job['operation'].startswith('mcp_'):
             if protocol_version<4 or job['operation'] not in ('mcp_read','mcp_compile'):raise HTTPException(409,'MCP helper update required')
             if job['operation']=='mcp_compile' and protocol_version<5:raise HTTPException(409,'MCP compiler helper update required')
-            from app.services.tally_mcp import validate_arguments
+            from app.services.tally.tally_mcp import validate_arguments
             try:
                 contract=validate_arguments(job.get('tool'),job.get('arguments'),read_only=job['operation']=='mcp_read')
                 if job['operation']=='mcp_compile':
-                    from app.services.tally_mcp_write_validation import validate_write
+                    from app.services.tally.tally_mcp_write_validation import validate_write
                     validate_write(job.get('tool'),job.get('arguments'))
                     from app.models.tally import TallyAction
                     from app.models.user import User
@@ -410,7 +383,7 @@ async def jobs(protocol_version:int=1, device: TallyDevice = Depends(device_auth
             from app.models.tally import TallyAction, TallyConnection
             from app.models.organization_membership import OrganizationMembership
             from app.models.user import User
-            from app.services.tally_sync import config_data
+            from app.services.tally.tally_sync import config_data
             action=await db.get(TallyAction,job.get('action_id'))
             expected_operation='masters_create' if job['operation'].startswith('masters_') else 'goods_receipt' if job['operation'].startswith('goods_receipt_') else 'purchase_gst' if job['operation'].startswith('purchase_gst_') else 'purchase_multi' if job['operation'].startswith('purchase_multi_') else 'customer_ledger_create' if job['operation'].startswith('customer_ledger_') else 'stock_count_set' if job['operation'].startswith('stock_count_') else None
             if action and (action.payload.get('operation') if action.payload.get('operation') in ('stock_count_set','customer_ledger_create','purchase_multi','purchase_gst','goods_receipt','masters_create') else None)!=expected_operation:
@@ -421,18 +394,18 @@ async def jobs(protocol_version:int=1, device: TallyDevice = Depends(device_auth
             if job['operation'].startswith('masters_'):
                 if protocol_version<12 or not action or action.backend!='python' or action.schema_version!=5 or action.approved_arguments!=job.get('payload') or action.target_identity!={'company':job.get('identity')}:raise HTTPException(403,'Master creation authorization/helper update required')
                 if job['operation']!='masters_reconcile':
-                    from app.services.master_creation_service import guard
+                    from app.services.purchase.master_creation_service import guard
                     try:await guard(db,action)
                     except TallyError:raise HTTPException(403,'Master source changed')
             allowed_status.update(goods_receipt_validate=('queued',),goods_receipt_post=('submitting',),goods_receipt_reconcile=('submitting','verification_pending'))
             if job['operation'].startswith('goods_receipt_'):
-                from app.services.tally_goods_receipt import RECEIPT_CODEC_CERTIFIED
+                from app.services.tally.tally_goods_receipt import RECEIPT_CODEC_CERTIFIED
                 if protocol_version<11 or not action or action.backend!='python' or action.schema_version!=4 or action.approved_arguments!=job.get('payload') or action.target_identity!={'company':job.get('identity')}:
                     raise HTTPException(403,'Tracked receipt authorization/update required')
                 if job['operation']!='goods_receipt_reconcile' and not RECEIPT_CODEC_CERTIFIED:raise HTTPException(403,'Native receipt acceptance pending')
             allowed_status.update(purchase_gst_validate=('queued',),purchase_gst_post=('submitting',),purchase_gst_reconcile=('submitting','verification_pending'))
             if job['operation'].startswith('purchase_gst_'):
-                from app.services.purchase_tax_service import ensure_approved_profile,acceptance_enabled
+                from app.services.purchase.purchase_tax_service import ensure_approved_profile,acceptance_enabled
                 if protocol_version<8 or not action or action.backend!='python' or action.schema_version!=3 or action.approved_arguments!=job.get('payload') or action.target_identity!={'company':job.get('identity')}:raise HTTPException(403,'GST authorization/update required')
                 if job['operation']!='purchase_gst_reconcile':
                     try:await ensure_approved_profile(db,action)
@@ -452,15 +425,15 @@ async def jobs(protocol_version:int=1, device: TallyDevice = Depends(device_auth
             expected_config=config_data(cfg) if cfg else {}
             receipt_link=(action.preconditions or {}).get('receipt_link')
             if receipt_link:
-                from app.services.tally_goods_receipt import RECEIPT_CODEC_CERTIFIED
-                from app.services.goods_receipt_link_service import guard as receipt_guard
+                from app.services.tally.tally_goods_receipt import RECEIPT_CODEC_CERTIFIED
+                from app.services.purchase.goods_receipt_link_service import guard as receipt_guard
                 if protocol_version<11:raise HTTPException(403,'Linked invoice requires protocol 11 helper')
                 if not job['operation'].endswith('_reconcile') and not RECEIPT_CODEC_CERTIFIED:raise HTTPException(403,'Native linked-invoice acceptance pending')
                 try:await receipt_guard(db,action)
                 except TallyError:raise HTTPException(403,'Receipt link evidence changed')
                 expected_config['receipt_link']=receipt_link
             if job['operation'].endswith(('_post','_validate')):
-                from app.services.purchase_automation_service import dispatch_guard
+                from app.services.purchase.purchase_automation_service import dispatch_guard
                 try:await dispatch_guard(db,action)
                 except (TallyError,HTTPException):raise HTTPException(403,'Automation policy/evidence changed; posting blocked')
             guard=(action.preconditions or {}).get('invoice_guard')

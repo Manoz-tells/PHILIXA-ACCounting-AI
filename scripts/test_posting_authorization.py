@@ -3,7 +3,8 @@ import unittest
 from sqlalchemy import select
 from app.models.bill_evaluation import BillEvaluationMetric
 from app.models.tally import TallyAction
-from app.services import tally_sync as sync,purchase_draft_service as drafts
+from app.services.tally import tally_sync as sync
+from app.services.purchase import purchase_draft_service as drafts
 from scripts import test_purchase_automation as fixtures
 
 
@@ -35,7 +36,7 @@ class Authorization(unittest.IsolatedAsyncioTestCase):
         data=await self.audit(action)
         self.assertEqual(data['authorization_type'],'human_approval')
         self.assertNotIn('policy_revision',data)
-        from app.services.bill_evaluation_service import metrics
+        from app.services.purchase.bill_evaluation_service import metrics
         exposed=(await metrics(self.db,self.principal,row['id']))['authorization_events']
         self.assertEqual(len(exposed),1)
         self.assertEqual(exposed[0]['action_id'],action.token)
@@ -50,8 +51,8 @@ class Authorization(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data['decision_id'])
 
     async def test_policy_marker_without_durable_authorization_is_rejected(self):
-        from app.services.posting_authorization import record_authorization
-        from app.services.tally_connector import TallyError
+        from app.services.purchase.posting_authorization import record_authorization
+        from app.services.tally.tally_connector import TallyError
         row=await self.create()
         await drafts.preview_draft(self.db,self.principal,row['id'],drafts.DraftPreview(revision=0))
         row=await drafts.read_draft(self.db,self.principal,row['id'])

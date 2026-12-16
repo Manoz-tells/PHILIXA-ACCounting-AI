@@ -1,8 +1,8 @@
 """Accounting semantic checks: strict schemas alone cannot establish validity."""
 import unittest
 from datetime import date
-from app.services.tally_mcp_write_validation import validate_write
-from app.services.tally_connector import TallyError
+from app.services.tally.tally_mcp_write_validation import validate_write
+from app.services.tally.tally_connector import TallyError
 
 TODAY = date(2026, 10, 9)
 

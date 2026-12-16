@@ -6,7 +6,7 @@ from unittest.mock import patch, AsyncMock
 from fastapi import HTTPException
 from sqlalchemy import select, delete
 from app.models.communication_log import CommunicationLog
-from app.services import business_command_service as b
+from app.services.routing import business_command_service as b
 from app.api.v1.routes_business import command
 from app.database.session import AsyncSessionLocal
 from app.models.client import Client

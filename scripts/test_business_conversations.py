@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 from sqlalchemy import select
 from app.models.tally import TallyAction
-from app.services import business_conversation_service as chats
+from app.services.routing import business_conversation_service as chats
 import scripts.test_tally_sync as fixtures
 
 

@@ -24,7 +24,7 @@ async def startup(ctx: Dict[str, Any]) -> None:
     # If AUDIO UPLOADS are disabled, we don't need Whisper in the worker, saving ~2GB RAM.
     if settings.enable_audio_upload:
         logger.info("Preloading Whisper + PyAnnote model into worker RAM...")
-        from app.services.transcription_service import transcription_service  # noqa: F401
+        from app.services.voice.transcription_service import transcription_service  # noqa: F401
         logger.info("Whisper model ready. Audio file uploads will be served instantly.")
     else:
         logger.info("Audio Upload disabled. Skipping Whisper preload (Saved ~2GB RAM!).")

@@ -1,6 +1,6 @@
 import unittest
-from app.services.repeat_purchase import proposal
-from app.services.task_agent_selection import confirmation_offer
+from app.services.purchase.repeat_purchase import proposal
+from app.services.agent.task_agent_selection import confirmation_offer
 
 class RepeatTests(unittest.TestCase):
     def test_current_quantity_old_rate_and_no_old_invoice_facts(self):

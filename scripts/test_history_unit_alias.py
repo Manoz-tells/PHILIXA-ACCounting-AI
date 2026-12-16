@@ -1,5 +1,5 @@
 import unittest
-from app.services.purchase_native_context import history_unit_matches
+from app.services.purchase.purchase_native_context import history_unit_matches
 
 class UnitAlias(unittest.TestCase):
     def test_singular_bag_matches_exact_native_bags(self):

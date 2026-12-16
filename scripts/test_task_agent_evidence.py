@@ -1,5 +1,5 @@
 import unittest
-from app.services.task_agent_evidence import explicit_master_names
+from app.services.agent.task_agent_evidence import explicit_master_names
 
 class EvidenceTests(unittest.TestCase):
     def test_full_user_name_recovers_omitted_suffix(self):

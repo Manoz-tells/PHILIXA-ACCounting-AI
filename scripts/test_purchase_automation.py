@@ -13,9 +13,11 @@ from app.models.bill_document import BillDocument
 from app.models.tally import TallyAction,TallySnapshot
 from app.models.organization_membership import OrganizationMembership
 from app.models.purchase_automation import PurchaseAutomationReservation as Reservation,PurchaseAutomationDecision as Decision
-from app.services import purchase_automation_service as auto,purchase_draft_service as drafts,purchase_memory_service as memory,tally_sync as sync
-from app.services import bill_document_service as docs,invoice_extraction as extraction
-from app.services.tally_connector import TallyError
+from app.services.purchase import purchase_automation_service as auto, purchase_draft_service as drafts, purchase_memory_service as memory
+from app.services.tally import tally_sync as sync
+from app.services.purchase import bill_document_service as docs
+from app.services.ocr import invoice_extraction as extraction
+from app.services.tally.tally_connector import TallyError
 import scripts.test_tally_sync as fixtures
 from scripts.purchase_fixture_support import master_ids
 
@@ -69,7 +71,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TallyError,'permission'):await auto.dispatch_guard(self.db,action)
     async def test_current_master_change_blocks_dispatch(self):
         action=await self.queued();snapshot=await self.db.get(TallySnapshot,self.cid)
-        from app.services.tally_sync_protocol import deserialize_catalog,serialize_catalog
+        from app.services.tally.tally_sync_protocol import deserialize_catalog,serialize_catalog
         catalog=deserialize_catalog(snapshot.catalog);catalog['items'][0].find('BASEUNITS').text='pcs';snapshot.catalog=serialize_catalog(catalog);await self.db.commit()
         with self.assertRaisesRegex(TallyError,'master changed'):await auto.dispatch_guard(self.db,action)
     async def test_daily_count_amount_and_per_invoice_limits(self):

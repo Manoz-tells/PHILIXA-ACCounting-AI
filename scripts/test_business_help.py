@@ -2,9 +2,9 @@ import unittest
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from app.services.business_help import help_answer
+from app.services.routing.business_help import help_answer
 from app.api.v1.routes_business import command
-from app.services.business_command_service import CommandRequest
+from app.services.routing.business_command_service import CommandRequest
 
 
 class HelpTests(unittest.IsolatedAsyncioTestCase):
@@ -40,8 +40,8 @@ class HelpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_existing_task_is_not_resumed_for_help(self):
         with patch.dict(os.environ,{'PHILIXA_INTENT_ROUTER_ENABLED':'0','PHILIXA_TASK_AGENT_ENABLED':'0'}), \
-             patch('app.services.task_agent_service.resume',new_callable=AsyncMock) as resume, \
-             patch('app.services.task_agent_service.create',new_callable=AsyncMock) as create:
+             patch('app.services.agent.task_agent_service.resume',new_callable=AsyncMock) as resume, \
+             patch('app.services.agent.task_agent_service.create',new_callable=AsyncMock) as create:
             for message in ('hyy tu maire liye kiya kr sakta hai','Hello, what can you do for me?','whatyou can do for me','tu maire liye kiya kr sakta hai'):
                 result=await command(CommandRequest(text=message,
                     task_id='a'*32,request_id='help-request-123456',expected_revision=0),

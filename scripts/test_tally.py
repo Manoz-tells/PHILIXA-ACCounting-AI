@@ -14,8 +14,8 @@ from app.api.v1.routes_business import ParsedCommand,CommandFields,CommandReques
 from app.models.organization import Organization
 from app.models.tally import TallyConnection,TallyAction
 from app.database.session import AsyncSessionLocal,async_engine
-from app.services import tally_business as business
-from app.services.tally_connector import TallyConnector,TallyError,TallyRejected,parse_xml,verify_voucher,voucher_xml,stock_quantity
+from app.services.tally import tally_business as business
+from app.services.tally.tally_connector import TallyConnector,TallyError,TallyRejected,parse_xml,verify_voucher,voucher_xml,stock_quantity
 from app.api.v1 import routes_tally
 
 

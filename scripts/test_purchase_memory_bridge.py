@@ -6,8 +6,9 @@ from unittest.mock import patch,AsyncMock
 from redis.asyncio import Redis
 from app.core.config import get_settings
 from app.models.tally import TallyDevice,TallySnapshot,TallyAction
-from app.services import tally_bridge as bridge,tally_sync as sync,purchase_draft_service as drafts
-from app.services.tally_connector import TallyError
+from app.services.tally import tally_bridge as bridge, tally_sync as sync
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.tally.tally_connector import TallyError
 from app.api.v1 import routes_tally_bridge as routes
 import scripts.test_purchase_memory as memory_fixtures
 CONTENT=memory_fixtures.CONTENT

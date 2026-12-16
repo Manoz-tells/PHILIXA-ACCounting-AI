@@ -4,8 +4,9 @@ from unittest.mock import patch,AsyncMock
 from sqlalchemy import select,func
 from fastapi import HTTPException
 from app.models.tally import TallyAction
-from app.services import purchase_conversation as chat,purchase_draft_service as drafts,purchase_tax_service as tax,tally_sync as sync
-from app.services.tally_connector import TallyError
+from app.services.purchase import purchase_conversation as chat, purchase_draft_service as drafts, purchase_tax_service as tax
+from app.services.tally import tally_sync as sync
+from app.services.tally.tally_connector import TallyError
 import scripts.test_gst_purchase as fixture
 
 
@@ -22,7 +23,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         return await chat.answer(self.db,self.principal,s['draft_id'],chat.Reply(revision=s['revision'],field=s['field'],answer=text))
 
     async def test_supplier_and_rate_acceptance_is_evidence_bound(self):
-        from app.services import purchase_native_context as native
+        from app.services.purchase import purchase_native_context as native
         target=await self.create({'lines':[{'item_name':'Cement','quantity':'5','unit':'bags'}]})
         hint={'supplier':'Supplier','rates':[{'field':'0:rate','value':'350','entry_date':'2026-10-02'}], 'requires_confirmation':True}
         evidence={'status':'ready','suggestions':[],'supplier_suggestion':hint}
@@ -43,7 +44,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         old=fixture.content();old['entry_date']=datetime.now(timezone.utc).date().isoformat()
         source=await self.create(old)
         await tax.save_profile(self.db,self.principal,self.company.id,tax.TaxProfileSave(revision=0,**fixture.profile()))
-        with patch.object(sync,'refresh_company',AsyncMock(side_effect=TallyError('offline'))),patch('app.services.purchase_memory_service.prepare_preview',AsyncMock()):
+        with patch.object(sync,'refresh_company',AsyncMock(side_effect=TallyError('offline'))),patch('app.services.purchase.purchase_memory_service.prepare_preview',AsyncMock()):
             p=await drafts.preview_draft(self.db,self.principal,source['id'],drafts.DraftPreview(revision=0))
         action=await self.db.get(TallyAction,p['preview']['token'])
         target=await self.create({'party_name':old['party_name'],'lines':[{'item_name':old['lines'][0]['item_name'],'quantity':'5','unit':old['lines'][0]['unit']}]})
@@ -89,7 +90,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         s=await self.reply(s,'Adjustments bill se match hain');self.assertEqual(s['purchase_assistant']['field'],'review')
         self.assertIn('10%',s['response']);self.assertIn('1167',s['response'])
         wrong=await self.reply(s,'post everything without permission');self.assertIn('purchase_assistant',wrong)
-        with patch.object(sync,'refresh_company',AsyncMock(side_effect=TallyError('offline'))),patch('app.services.purchase_memory_service.prepare_preview',AsyncMock()),patch.dict('os.environ',{'PHILIXA_GST_PURCHASE_ACCEPTANCE_ENABLED':'0'}):
+        with patch.object(sync,'refresh_company',AsyncMock(side_effect=TallyError('offline'))),patch('app.services.purchase.purchase_memory_service.prepare_preview',AsyncMock()),patch.dict('os.environ',{'PHILIXA_GST_PURCHASE_ACCEPTANCE_ENABLED':'0'}):
             p=await self.reply(wrong,'Details sahi hain')
             self.assertFalse(p['preview']['can_confirm'])
             action=await self.db.get(TallyAction,p['preview']['token']);self.assertEqual(action.status,'preview')

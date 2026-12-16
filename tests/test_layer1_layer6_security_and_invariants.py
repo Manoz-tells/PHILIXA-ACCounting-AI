@@ -19,10 +19,10 @@ from fastapi import HTTPException
 from reportlab.lib import colors
 from reportlab.pdfgen import canvas
 
-from app.services import invoice_extraction as extractor
-from app.services import purchase_identity as identity_mod
-from app.services import tally_gst_purchase as gst
-from app.services.tally_connector import TallyConnector, TallyError, name, parse_xml, tag, value
+from app.services.ocr import invoice_extraction as extractor
+from app.services.purchase import purchase_identity as identity_mod
+from app.services.tally import tally_gst_purchase as gst
+from app.services.tally.tally_connector import TallyConnector, TallyError, name, parse_xml, tag, value
 
 
 def _gstin(state: str, pan: str = "ABCPE1234F") -> str:

@@ -14,8 +14,8 @@ from unittest.mock import AsyncMock, patch
 
 async def child(folder, mode):
     from scripts.test_gst_purchase import catalog, content, profile, config
-    from app.services import tally_gst_purchase as gst
-    from app.services.tally_connector import parse_xml, tag, TallyError
+    from app.services.tally import tally_gst_purchase as gst
+    from app.services.tally.tally_connector import parse_xml, tag, TallyError
     root = Path(folder)
     payload = json.loads((root / 'payload.json').read_text())
     async def collection(*args):
@@ -47,7 +47,7 @@ class ProcessRecovery(unittest.TestCase):
 
     def prepare(self, folder):
         from scripts.test_gst_purchase import catalog, content, profile, config
-        from app.services import tally_gst_purchase as gst
+        from app.services.tally import tally_gst_purchase as gst
         payload = gst.compile_purchase(catalog(), content(), profile(), config(), str(uuid.uuid4()))
         (Path(folder) / 'payload.json').write_text(json.dumps(payload))
         return payload

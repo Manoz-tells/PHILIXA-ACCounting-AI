@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text, or_
 from app.database.session import AsyncSessionLocal
 from app.models.agent_task import AgentTask, AgentRun, AgentExecution
-from app.services.task_agent_service import now,wake_job_id
+from app.services.agent.task_agent_service import now,wake_job_id
 
 
 def billing_limits():
@@ -85,7 +85,7 @@ def seed_entry_context(state):
         if state.get('outcome') != 'draft':
             state['outcome'] = 'verified_entry'
     else:
-        from app.services.chat_attachments import is_bill_entry_intent
+        from app.services.purchase.chat_attachments import is_bill_entry_intent
         has_entry = state.get('outcome') == 'verified_entry' or any(is_bill_entry_intent(m) for m in state.get('messages', []))
         if not has_entry:
             return
@@ -98,10 +98,10 @@ def seed_entry_context(state):
 async def execute_agent_task(ctx, task_id, expected_revision=None):
     if os.getenv('PHILIXA_TASK_AGENT_ENABLED','0') != '1':
         return
-    from app.services.task_agent_runtime import run
-    from app.services.task_agent_tools import registry
-    from app.services.task_agent_model import choose
-    from app.services.purchase_checkpoint import PurchaseSaver
+    from app.services.agent.task_agent_runtime import run
+    from app.services.agent.task_agent_tools import registry
+    from app.services.agent.task_agent_model import choose
+    from app.services.purchase.purchase_checkpoint import PurchaseSaver
     from langgraph.graph import StateGraph, END
     from typing import TypedDict
     async with AsyncSessionLocal() as db:
@@ -121,7 +121,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
         row.status = 'running'
         revision = row.revision
         state = copy.deepcopy(row.state)
-        from app.services.ai_engine_manager import get_active_engine
+        from app.ai.engine_manager import get_active_engine
         if not state.get('provider') or state.get('wait_reason') in ('minute_quota', 'daily_quota', 'provider_unavailable', 'local_cap'):
             state['provider']=await get_active_engine()
         state['task_id']=row.id
@@ -156,7 +156,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
                     index_elements=['task_id','revision','call_key'], set_={'data':event}))
             await db.commit()
             if current.get('status')=='waiting_context' and current.get('selection_refresh') and ctx.get('redis'):
-                from app.services.bill_document_service import QUEUE
+                from app.services.purchase.bill_document_service import QUEUE
                 try:
                     await ctx['redis'].enqueue_job('execute_agent_task',task_id,revision,_queue_name=QUEUE,
                         _defer_until=datetime.fromisoformat(current['provider_retry_at']),
@@ -207,12 +207,12 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
                 return bool(current.get('observations') and current['observations'][-1].get('verified') and
                     all(e.get('effect')=='read' and e.get('status')=='settled' for e in current.get('executions',[])))
             if current.get('outcome') == 'draft' and current.get('draft_id'):
-                from app.services.purchase_draft_service import scoped_draft
+                from app.services.purchase.purchase_draft_service import scoped_draft
                 await scoped_draft(db,await principal_for(db,row),current['draft_id'])
                 return True
             if not current.get('draft_id'):
                 return False
-            from app.services.purchase_draft_service import scoped_draft
+            from app.services.purchase.purchase_draft_service import scoped_draft
             from app.models.tally import TallyAction
             principal = await principal_for(db,row)
             draft = await scoped_draft(db,principal,current['draft_id'])
@@ -222,7 +222,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
         try:
             principal = await principal_for(db, row)
             if state.get('attachment_initial'):
-                from app.services.chat_attachments import advance
+                from app.services.purchase.chat_attachments import advance
                 state=await advance(db,principal,state,row.company_id,queue=ctx.get('redis'))
                 if state.get('attachment_initial') or state.get('issues') or not any(message.strip() for message in state.get('messages',[])):
                     await persist(state)
@@ -231,18 +231,18 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
             seed_entry_context(state)
             if state.get('attachment_document_ids'):
                 state['tool_groups']=list(dict.fromkeys([*state.get('tool_groups',[]),'documents',*(['purchase'] if state.get('draft_id') and state.get('outcome')!='answer' else [])]))
-                from app.services.chat_attachments import source_context
+                from app.services.purchase.chat_attachments import source_context
                 state['attachment_sources']=await source_context(db,principal,state,row.company_id)
                 if any(state.get('attachment_generations',{}).get(source['document_id'],source['extraction_generation'])!=source['extraction_generation'] for source in state['attachment_sources']):
                     state.update(status='needs_input',summary='Bill extraction changed. Original aur latest draft review karke dobara continue karein.',issues=[{'code':'source_generation_changed'}])
                     await persist(state)
                     return
                 state['observations']=[{'status':'ok','verified':True,'data':{'attachment_sources':state['attachment_sources']}}]
-            from app.services.purchase_situation import extract as situation_facts, situation_only_reply
+            from app.services.purchase.purchase_situation import extract as situation_facts, situation_only_reply
             situation_refresh = False
             if state.get('draft_id') and state.get('messages') and situation_facts(state['messages'][-1]):
-                from app.services.purchase_draft_service import scoped_draft
-                from app.services.purchase_situation import capture
+                from app.services.purchase.purchase_draft_service import scoped_draft
+                from app.services.purchase.purchase_situation import capture
                 draft=await scoped_draft(db,principal,state['draft_id'])
                 if draft.company_id!=row.company_id:raise ValueError('Draft company changed')
                 await capture(db,principal,draft,state['messages'][-1])
@@ -250,7 +250,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
             if state.pop('selection_refresh',False) or situation_refresh:
                 # The user's exact choice is already committed. Refresh scoped
                 # context and ask the domain question without a planner call.
-                from app.services.purchase_situation import state as proposal
+                from app.services.purchase.purchase_situation import state as proposal
                 result=await proposal(db,principal,state['draft_id'])
                 current_revision=(result.get('proposal') or {}).get('revision')
                 if isinstance(current_revision,int) and current_revision!=state.get('draft_revision'):
@@ -261,7 +261,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
                 await persist(state)
                 return
             if state.get('draft_id'):
-                from app.services.purchase_draft_service import scoped_draft
+                from app.services.purchase.purchase_draft_service import scoped_draft
                 draft=await scoped_draft(db,principal,state['draft_id'])
                 if draft.company_id!=row.company_id:raise ValueError('Draft company changed')
                 # Resume starts a new planner segment, not a new purchase.
@@ -269,7 +269,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
                 # questions; capture bounded situation evidence directly from
                 # the original user answer, never from a model summary.
                 if not state.get('attachment_document_ids'):
-                    from app.services.purchase_situation import state as proposal
+                    from app.services.purchase.purchase_situation import state as proposal
                     result=await proposal(db,principal,draft.id)
                     draft=await scoped_draft(db,principal,draft.id)
                     state['observations']=[{'status':'ok','data':result,'verified':False}]
@@ -307,7 +307,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
                 row.status = 'verification_pending' if pending else 'needs_input'
                 row.state = {**row.state,'summary':'Task saved; execution needs review. No success assumed.',
                     'issues':[{'code':type(exc).__name__}]}
-                from app.services.task_agent_model import AgentProviderUnavailable
+                from app.services.agent.task_agent_model import AgentProviderUnavailable
                 from app.ai.groq_gateway import QuotaDeferred
                 if isinstance(exc,QuotaDeferred) and not pending:
                     if not exc.sent and reservation_id:
@@ -327,7 +327,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
                         row.state=quota_wait(row.state,fallback,now());row.status=row.state['status']
                 await db.commit()
                 if row.status=='waiting_context' and row.state.get('provider_retry_at') and ctx.get('redis'):
-                    from app.services.bill_document_service import QUEUE
+                    from app.services.purchase.bill_document_service import QUEUE
                     await ctx['redis'].enqueue_job('execute_agent_task',task_id,revision,_queue_name=QUEUE,
                         _defer_until=datetime.fromisoformat(row.state['provider_retry_at']),
                         _job_id=f'agent-provider-retry:{task_id}:{revision}:{row.state["provider_retry_at"]}')
@@ -342,7 +342,7 @@ async def execute_agent_task(ctx, task_id, expected_revision=None):
 async def recover_agent_tasks(ctx):
     if os.getenv('PHILIXA_TASK_AGENT_ENABLED','0') != '1':
         return
-    from app.services.chat_attachments import wake
+    from app.services.purchase.chat_attachments import wake
     await wake(ctx)
     async with AsyncSessionLocal() as db:
         from app.models.bill_document import BillDocument
@@ -370,5 +370,5 @@ async def recover_agent_tasks(ctx):
         pending = (await db.execute(select(AgentTask.id,AgentTask.revision).where(AgentTask.status.in_(['queued','running']),
             or_(AgentTask.lease_until.is_(None),AgentTask.lease_until <= now())).limit(50))).all()
     for ident,revision in pending:
-        from app.services.bill_document_service import QUEUE
+        from app.services.purchase.bill_document_service import QUEUE
         await ctx['redis'].enqueue_job('execute_agent_task',ident,revision,_queue_name=QUEUE,_job_id=wake_job_id(ident,revision))

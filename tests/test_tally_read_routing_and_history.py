@@ -11,6 +11,7 @@ import hashlib
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from xml.etree.ElementTree import fromstring
@@ -21,23 +22,15 @@ from fastapi import HTTPException
 from app.api.v1 import routes_business
 from app.models.business_conversation import BusinessConversation
 from app.models.business_route import BusinessRoute
-from app.services import (
-    business_router,
-    intent_router,
-    intent_router_model,
-    purchase_draft_service as drafts,
-    supplier_purchase_read,
-    tally_mcp_service,
-    tally_stock,
-    tally_suppliers,
-    tally_sync as sync,
-    task_agent_service as tasks,
-)
-from app.services.business_command_service import CommandRequest
-from app.services.purchase_identity import master_fingerprint, master_identity
-from app.services.tally_connector import TallyError
-from app.services.tally_purchase_history import digest_query
-from app.services.tally_sync_protocol import serialize_catalog
+from app.services.routing import business_router, intent_router, intent_router_model
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.tally import supplier_purchase_read, tally_mcp_service, tally_stock, tally_suppliers, tally_sync as sync
+from app.services.agent import task_agent_service as tasks
+from app.services.routing.business_command_service import CommandRequest
+from app.services.purchase.purchase_identity import master_fingerprint, master_identity
+from app.services.tally.tally_connector import TallyError
+from app.services.tally.tally_purchase_history import digest_query
+from app.services.tally.tally_sync_protocol import serialize_catalog
 
 
 COMPANY_ID = "1" * 32
@@ -225,7 +218,7 @@ def _patch_common_router(monkeypatch: pytest.MonkeyPatch, company, catalog, snap
     monkeypatch.setenv("PHILIXA_INTENT_ROUTER_ENABLED", "1")
     monkeypatch.setenv("PHILIXA_TASK_AGENT_ENABLED", "1")
     monkeypatch.setattr("app.jobs.task_agent_jobs.principal_for", AsyncMock(return_value=_principal()))
-    monkeypatch.setattr("app.services.business_conversation_service.scoped_conversation", fake_scoped_conv)
+    monkeypatch.setattr("app.services.routing.business_conversation_service.scoped_conversation", fake_scoped_conv)
     monkeypatch.setattr(drafts, "company_for", fake_company_for)
     monkeypatch.setattr(drafts, "list_companies", AsyncMock(return_value={"companies": [{"id": company.id, "name": company.name}]}))
     monkeypatch.setattr(sync, "saved_snapshot", AsyncMock(return_value=snapshot))
@@ -240,7 +233,7 @@ def _patch_common_router(monkeypatch: pytest.MonkeyPatch, company, catalog, snap
     monkeypatch.setattr(intent_router_model, "get_settings", lambda: settings)
     monkeypatch.setattr(intent_router_model, "GroqProvider", lambda s: SimpleNamespace(base_url="https://api.groq.com/openai/v1/chat/completions"))
     monkeypatch.setattr(intent_router_model.groq_gateway, "enabled", lambda: True)
-    monkeypatch.setattr("app.services.ai_engine_manager.get_active_engine", AsyncMock(return_value="groq"))
+    monkeypatch.setattr("app.ai.engine_manager.get_active_engine", AsyncMock(return_value="groq"))
 
     if wire_fn is not None:
         def _fake_post(url, body, headers, **kw):
@@ -267,7 +260,7 @@ async def test_original_repro_kaunsa_stock_kis_se_kharida_returns_grouped_purcha
     sharma, timenet, local_sup = els["Sharma Traders"], els["TimeNet"], els["Philixa GST TEST Supplier Local"]
     cement, monitor, goods18 = els["Cement"], els["LED Monitor"], els["Philixa GST TEST Goods18"]
 
-    today_iso = sync.now().date().isoformat()
+    today_iso = sync.now().astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
     records_by_supplier = {
         "Sharma Traders": [_make_record(sharma, cement, voucher_id="v1", entry_date=today_iso, qty="25", unit="bags", rate="350", amount="8750", invoice_number="SH-1")],
         "TimeNet": [_make_record(timenet, monitor, voucher_id="v2", entry_date=today_iso, qty="12", unit="Nos", rate="7600", amount="91200", invoice_number="TN-24")],
@@ -344,7 +337,7 @@ async def test_named_supplier_item_filter_typos_and_directory_vs_stock_queries(m
     company, device, catalog, els = _build_fixture_company_and_catalog()
     sharma, timenet = els["Sharma Traders"], els["TimeNet"]
     cement, monitor = els["Cement"], els["LED Monitor"]
-    today_iso = sync.now().date().isoformat()
+    today_iso = sync.now().astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
 
     recs_map = {
         "Sharma Traders": [_make_record(sharma, cement, voucher_id="v1", entry_date=today_iso, qty="10", unit="bags", rate="350", amount="3500", invoice_number="INV-1")],
@@ -388,7 +381,7 @@ async def test_named_supplier_item_filter_typos_and_directory_vs_stock_queries(m
     monkeypatch.setattr(sync, "operation", fake_op)
     monkeypatch.setattr(tally_stock, "resolve_scope", AsyncMock(return_value=[company]))
     monkeypatch.setattr(
-        "app.services.tally_bridge.request_job",
+        "app.services.tally.tally_bridge.request_job",
         AsyncMock(
             return_value={
                 "company": company.name,
@@ -435,7 +428,7 @@ async def test_named_supplier_item_filter_typos_and_directory_vs_stock_queries(m
     assert "Cement — 50 bags" in stock_res["response"]
     assert "Yeh raha aapka live Tally stock" in stock_res["response"]
 
-    monkeypatch.setattr("app.services.tally_bridge.request_job", AsyncMock(side_effect=TallyError("Helper offline")))
+    monkeypatch.setattr("app.services.tally.tally_bridge.request_job", AsyncMock(side_effect=TallyError("Helper offline")))
     saved_stock = await routes_business.command(CommandRequest(text="Abhi Cement kitna pada hai?", request_id=secrets.token_hex(16)), _principal(), db)
     assert saved_stock["data_source"] == "saved"
     assert "Last synced:" in saved_stock["response"]
@@ -498,10 +491,7 @@ async def test_item_wise_sales_limitation_and_followup_last_month_flow(monkeypat
                     "intent": "report_read",
                     "report": lr["report"],
                     "detail_level": lr.get("detail_level"),
-                    "report_dates": [
-                        {"field": "from_date", "value": "2026-10-01", "quote": "pichhle mahine"},
-                        {"field": "to_date", "value": "2026-10-31", "quote": "pichhle mahine"},
-                    ],
+                    "time_period": {"kind": "previous_month", "quote": "pichhle mahine"},
                     "context_relation": "standalone",
                 }
             if lr.get("intent") == "purchase_history_read":
@@ -510,10 +500,7 @@ async def test_item_wise_sales_limitation_and_followup_last_month_flow(monkeypat
                     "party_name": lr.get("party_name"),
                     "item_name": lr.get("item_name"),
                     "supplier_question": {"data": "purchases", "quote": "pichhle mahine"},
-                    "report_dates": [
-                        {"field": "from_date", "value": "2026-10-01", "quote": "pichhle mahine"},
-                        {"field": "to_date", "value": "2026-10-31", "quote": "pichhle mahine"},
-                    ],
+                    "time_period": {"kind": "previous_month", "quote": "pichhle mahine"},
                     "context_relation": "standalone",
                 }
             return {"intent": "clarification", "clarification": "Kis report ka data chahiye?", "context_relation": "unclear"}
@@ -522,10 +509,7 @@ async def test_item_wise_sales_limitation_and_followup_last_month_flow(monkeypat
                 "intent": "report_read",
                 "report": "get_sales_register",
                 "detail_level": "item_wise",
-                "report_dates": [
-                    {"field": "from_date", "value": "2026-11-01", "quote": "Is mahine"},
-                    {"field": "to_date", "value": "2026-11-29", "quote": "Is mahine"},
-                ],
+                "time_period": {"kind": "current_month", "quote": "Is mahine"},
                 "context_relation": "standalone",
             }
         return {
@@ -773,7 +757,7 @@ async def test_all_supplier_per_supplier_timeout_preserves_other_suppliers_and_b
     company, _, catalog, els = _build_fixture_company_and_catalog()
     sharma, timenet = els["Sharma Traders"], els["TimeNet"]
     cement, monitor = els["Cement"], els["LED Monitor"]
-    today_iso = sync.now().date().isoformat()
+    today_iso = sync.now().astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
 
     async def fake_company_for(db, principal, company_id):
         return company
@@ -851,7 +835,7 @@ async def test_all_supplier_read_runs_concurrently_without_concurrent_db_commits
 
     company, _, catalog, els = _build_fixture_company_and_catalog()
     sharma, cement = els["Sharma Traders"], els["Cement"]
-    today_iso = sync.now().date().isoformat()
+    today_iso = sync.now().astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
 
     monkeypatch.setattr(drafts, "company_for", AsyncMock(return_value=company))
     monkeypatch.setattr(sync, "bound_device", AsyncMock(return_value=None))
@@ -912,18 +896,81 @@ async def test_all_supplier_read_runs_concurrently_without_concurrent_db_commits
     assert tampered_res["history_complete"] is False
 
 
-def test_validate_report_dates_strips_hinglish_followup_connectors():
+def test_resolve_time_period_all_kinds_leap_year_and_grounding():
     from datetime import date
 
-    dates = intent_router.validate_report_dates(
-        "Aur pichhle mahine?",
-        [
-            intent_router.ReportDate(field="from_date", value="2026-11-01", quote="Aur pichhle mahine?"),
-            intent_router.ReportDate(field="to_date", value="2026-11-30", quote="Aur pichhle mahine?"),
-        ],
+    # Follow-up connector + server-side IST resolution (no hardcoded Hinglish phrase table)
+    dates = intent_router.resolve_time_period(
+        intent_router.TimePeriod(kind="previous_month", quote="Aur pichhle mahine?"),
         today=date(2026, 12, 3),
+        message="Aur pichhle mahine?",
     )
-    assert dates == {"from_date": "2026-11-01", "to_date": "2026-11-30"}
+    assert [(d.field, d.value) for d in dates] == [("from_date", "2026-11-01"), ("to_date", "2026-11-30")]
+
+    # Leap-year vs non-leap February previous_month
+    leap = intent_router.resolve_time_period(
+        intent_router.TimePeriod(kind="previous_month", quote="last month"),
+        today=date(2024, 3, 5),
+        message="Show last month",
+    )
+    assert [(d.field, d.value) for d in leap] == [("from_date", "2024-02-01"), ("to_date", "2024-02-29")]
+    non_leap = intent_router.resolve_time_period(
+        intent_router.TimePeriod(kind="previous_month", quote="last month"),
+        today=date(2026, 3, 5),
+        message="Show last month",
+    )
+    assert [(d.field, d.value) for d in non_leap] == [("from_date", "2026-02-01"), ("to_date", "2026-02-28")]
+
+    # All relative kinds
+    ref = date(2026, 12, 14)  # Monday
+    cases = [
+        (intent_router.TimePeriod(kind="today", quote="aaj"), ("2026-12-14", "2026-12-14"), "aaj"),
+        (intent_router.TimePeriod(kind="yesterday", quote="kal"), ("2026-12-13", "2026-12-13"), "kal"),
+        (intent_router.TimePeriod(kind="this_week", quote="is hafte"), ("2026-12-14", "2026-12-14"), "is hafte"),
+        (intent_router.TimePeriod(kind="last_week", quote="last week"), ("2026-12-07", "2026-12-13"), "last week"),
+        (intent_router.TimePeriod(kind="current_month", quote="is mahine"), ("2026-12-01", "2026-12-14"), "is mahine"),
+        (intent_router.TimePeriod(kind="last_n_days", days=30, quote="Pichhle 30 din"), ("2026-11-14", "2026-12-14"), "Pichhle 30 din"),
+        (intent_router.TimePeriod(kind="current_year", quote="is saal"), ("2026-01-01", "2026-12-14"), "is saal"),
+        (intent_router.TimePeriod(kind="previous_year", quote="last year"), ("2025-01-01", "2025-12-31"), "last year"),
+        (intent_router.TimePeriod(kind="current_fy", quote="this FY"), ("2026-04-01", "2026-12-14"), "this FY"),
+        (intent_router.TimePeriod(kind="previous_fy", quote="prev FY"), ("2025-04-01", "2026-03-31"), "prev FY"),
+        (intent_router.TimePeriod(kind="named_month", month=10, year=2026, quote="October 2026"), ("2026-10-01", "2026-10-31"), "October 2026"),
+        (
+            intent_router.TimePeriod(kind="explicit_range", from_date="2026-10-01", to_date="2026-12-02", quote="01-10-2026 se 02-12-2026"),
+            ("2026-10-01", "2026-12-02"),
+            "01-10-2026 se 02-12-2026 tak TimeNet se kya liya?",
+        ),
+        (
+            intent_router.TimePeriod(kind="explicit_range", from_date="01-10-2026", to_date="02-12-2026", quote="01-10-2026 se 02-12-2026"),
+            ("2026-10-01", "2026-12-02"),
+            "01-10-2026 se 02-12-2026 tak TimeNet se kya liya?",
+        ),
+    ]
+    for tp, (exp_from, exp_to), msg in cases:
+        resolved = intent_router.resolve_time_period(tp, today=ref, message=msg)
+        assert [(d.field, d.value) for d in resolved] == [("from_date", exp_from), ("to_date", exp_to)]
+
+    # Indian FY before April 1 belongs to prior year Apr 1
+    pre_apr = intent_router.resolve_time_period(
+        intent_router.TimePeriod(kind="current_fy", quote="this FY"),
+        today=date(2026, 2, 15),
+        message="this FY",
+    )
+    assert [(d.field, d.value) for d in pre_apr] == [("from_date", "2025-04-01"), ("to_date", "2026-02-15")]
+
+    # Ungrounded explicit dates and ungrounded day counts must fail
+    with pytest.raises(ValueError, match="Date evidence mismatch"):
+        intent_router.resolve_time_period(
+            intent_router.TimePeriod(kind="explicit_range", from_date="2020-01-01", to_date="2020-01-31", quote="Pichhle 30 din"),
+            today=ref,
+            message="Pichhle 30 din",
+        )
+    with pytest.raises(ValueError, match="Date evidence mismatch"):
+        intent_router.resolve_time_period(
+            intent_router.TimePeriod(kind="last_n_days", days=90, quote="Pichhle 30 din"),
+            today=ref,
+            message="Pichhle 30 din",
+        )
 
 
 @pytest.mark.asyncio
@@ -952,7 +999,7 @@ async def test_classify_accepts_last_read_followup_date_with_prior_supplier_quot
 ):
     monkeypatch.setattr(intent_router_model, "ready", lambda: True)
     monkeypatch.setattr(
-        "app.services.ai_engine_manager.get_active_engine",
+        "app.ai.engine_manager.get_active_engine",
         AsyncMock(return_value="groq"),
     )
     monkeypatch.setattr(intent_router_model.groq_gateway, "enabled", lambda: True)
@@ -977,10 +1024,7 @@ async def test_classify_accepts_last_read_followup_date_with_prior_supplier_quot
         "intent": "supplier_query",
         "party_name": "TimeNet",
         "supplier_question": {"data": "purchases", "quote": "kya liya"},
-        "report_dates": [
-            {"field": "from_date", "value": "2026-11-01", "quote": "Aur pichhle mahine?"},
-            {"field": "to_date", "value": "2026-11-30", "quote": "Aur pichhle mahine?"},
-        ],
+        "time_period": {"kind": "previous_month", "quote": "Aur pichhle mahine?"},
         "context_relation": "standalone",
     }
     monkeypatch.setattr(
@@ -1010,61 +1054,24 @@ async def test_classify_accepts_last_read_followup_date_with_prior_supplier_quot
 
 
 @pytest.mark.asyncio
-async def test_misplaced_item_or_question_in_supplier_param_reclassifies_cleanly(
+async def test_unverified_supplier_param_never_uses_regex_reclassification(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    company, _, catalog, els = _build_fixture_company_and_catalog()
-    sharma, cement = els["Sharma Traders"], els["Cement"]
-    timenet, monitor = els["TimeNet"], els["LED Monitor"]
-    today_iso = sync.now().date().isoformat()
-    sharma_rec = _make_record(sharma, cement, voucher_id="vc-1", entry_date=today_iso, qty="5", unit="bags", rate="350", amount="1750", invoice_number="SH-10")
-    timenet_rec = _make_record(timenet, monitor, voucher_id="vt-1", entry_date=today_iso, qty="2", unit="Nos", rate="7600", amount="15200", invoice_number="TN-10")
+    company, _, catalog, _ = _build_fixture_company_and_catalog()
 
     monkeypatch.setattr(drafts, "company_for", AsyncMock(return_value=company))
     monkeypatch.setattr(sync, "bound_device", AsyncMock(return_value=None))
     monkeypatch.setattr(sync, "saved_snapshot", AsyncMock(return_value=SimpleNamespace(collected_at=sync.now(), catalog=serialize_catalog(catalog))))
 
-    op_spy = AsyncMock(side_effect=AssertionError("Ambiguous item misplaced in supplier must clarify without voucher scan"))
+    op_spy = AsyncMock(side_effect=AssertionError("Unverified supplier must not fall back to a full voucher scan"))
     monkeypatch.setattr(sync, "operation", op_spy)
-    ambig = await supplier_purchase_read.read(_ChatReadDB(), _principal(), company.id, supplier="Goods")
-    assert ambig["needs_clarification"] is True
-    assert {c["name"] for c in ambig["tally_choices"]} == {"Philixa GST TEST Goods18", "Philixa GST TEST Goods5"}
-    assert op_spy.await_count == 0
 
-    unknown = await supplier_purchase_read.read(_ChatReadDB(), _principal(), company.id, supplier="XYZ Traders")
-    assert unknown["history_count"] == 0
-    assert "'XYZ Traders' naam ka verified supplier Tally masters mein nahi mila." in unknown["response"]
-    assert op_spy.await_count == 0
-
-    async def live_op(db_arg, comp, kind, **kw):
-        sup = kw["payload"]["supplier"]
-        recs = [sharma_rec] if sup == "Sharma Traders" else [timenet_rec] if sup == "TimeNet" else []
-        binding = {"company": comp.name, "identity": comp.identity, "query": digest_query(kw["payload"])}
-        if "page" in kw:
-            return {**binding, "generation": "1" * 32, "page": 0, "records": recs}
-        return {
-            **binding,
-            "generation": "1" * 32,
-            "complete": True,
-            "collected_at": sync.now().isoformat(),
-            "count": len(recs),
-            "hashes": [hashlib.sha256(json.dumps(recs, sort_keys=True).encode()).hexdigest()] if recs else [],
-        }
-
-    monkeypatch.setattr(sync, "operation", live_op)
-    for item_as_sup in ("Cement", "Cemnt"):
-        item_res = await supplier_purchase_read.read(_ChatReadDB(), _principal(), company.id, supplier=item_as_sup)
-        assert item_res["history_complete"] is True
-        assert item_res["item_name"] == "Cement"
-        assert "Sharma Traders" in item_res["response"]
-        assert "TimeNet" not in item_res["response"]
-
-    q_res = await supplier_purchase_read.read(
-        _ChatReadDB(), _principal(), company.id, supplier="Pichhle 30 din me kya purchase hua?"
-    )
-    assert q_res["history_complete"] is True
-    assert q_res["total_amount"] == "16950"
-    assert "Sharma Traders" in q_res["response"] and "TimeNet" in q_res["response"]
+    for bad_supplier in ("XYZ Traders", "Goods", "Cement", "Pichhle 30 din me kya purchase hua?"):
+        res = await supplier_purchase_read.read(_ChatReadDB(), _principal(), company.id, supplier=bad_supplier)
+        assert res["history_count"] == 0
+        assert res["history_records"] == []
+        assert f"'{bad_supplier}' naam ka verified supplier Tally masters mein nahi mila." in res["response"]
+        assert op_spy.await_count == 0
 
 
 def test_resolve_defaults_missing_supplier_question_on_last_read_followup():
@@ -1072,10 +1079,7 @@ def test_resolve_defaults_missing_supplier_question_on_last_read_followup():
         intent="supplier_query",
         party_name="TimeNet",
         supplier_question=None,
-        report_dates=[
-            intent_router.ReportDate(field="from_date", value="2026-11-01", quote="Aur pichhle mahine?"),
-            intent_router.ReportDate(field="to_date", value="2026-11-30", quote="Aur pichhle mahine?"),
-        ],
+        time_period=intent_router.TimePeriod(kind="previous_month", quote="Aur pichhle mahine?"),
         context_relation="standalone",
     )
     ctx = {
@@ -1085,6 +1089,10 @@ def test_resolve_defaults_missing_supplier_question_on_last_read_followup():
     decision = intent_router_model.resolve(wire, ctx, "Aur pichhle mahine?")
     assert decision.intent == "purchase_history_read"
     assert decision.party_name == "TimeNet"
+    assert [(d.field, d.value) for d in decision.report_dates] == [
+        ("from_date", "2026-11-01"),
+        ("to_date", "2026-11-30"),
+    ]
 
 
 def test_validate_evidence_accepts_close_typos_and_rejects_hallucinations():
@@ -1126,12 +1134,12 @@ async def test_gemini_status_none_output_or_transport_errors_failover_to_groq(
     monkeypatch: pytest.MonkeyPatch,
     error_code: str,
 ):
-    from app.services.ai_engine_manager import EngineRequestError
+    from app.ai.engine_manager import EngineRequestError
 
     monkeypatch.setenv("PHILIXA_CROSS_PROVIDER_FAILOVER", "1")
     monkeypatch.setattr(intent_router_model, "ready", lambda: True)
     monkeypatch.setattr(
-        "app.services.ai_engine_manager.get_active_engine",
+        "app.ai.engine_manager.get_active_engine",
         AsyncMock(return_value="gemini"),
     )
     monkeypatch.setattr(intent_router_model.groq_gateway, "enabled", lambda: True)
@@ -1152,7 +1160,7 @@ async def test_gemini_status_none_output_or_transport_errors_failover_to_groq(
         lambda s: SimpleNamespace(base_url="https://api.groq.com/openai/v1/chat/completions"),
     )
     monkeypatch.setattr(
-        "app.services.ai_engine_manager.call_gemini_json",
+        "app.ai.engine_manager.call_gemini_json",
         AsyncMock(side_effect=EngineRequestError(error_code)),
     )
     wire_payload = {
@@ -1160,10 +1168,7 @@ async def test_gemini_status_none_output_or_transport_errors_failover_to_groq(
         "party_name": None,
         "item_name": None,
         "supplier_question": {"data": "purchases", "quote": "Pichhle 30 din me kya purchase hua?"},
-        "report_dates": [
-            {"field": "from_date", "value": "2026-11-06", "quote": "Pichhle 30 din"},
-            {"field": "to_date", "value": "2026-12-06", "quote": "Pichhle 30 din"},
-        ],
+        "time_period": {"kind": "last_n_days", "days": 30, "quote": "Pichhle 30 din"},
         "context_relation": "standalone",
     }
     monkeypatch.setattr(
@@ -1189,7 +1194,7 @@ async def test_gemini_status_none_output_or_transport_errors_failover_to_groq(
 async def test_redis_purchase_history_cache_isolation_and_write_invalidation(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from app.services import tally_purchase_history as tph
+    from app.services.tally import tally_purchase_history as tph
 
     store: dict[str, bytes] = {}
     ttls: dict[str, int] = {}
@@ -1236,6 +1241,105 @@ async def test_redis_purchase_history_cache_isolation_and_write_invalidation(
     # O(1) version invalidation immediately hides stale entry for comp-1
     await tph.invalidate_history_cache("org-1", "comp-1")
     assert await tph.read_cached_history("org-1", "comp-1", "cred-hash-1", "qdig-1") is None
+
+
+def test_purchase_ranking_wire_contract_and_decimal_unit_separation():
+    wire = intent_router_model.WireRoute(
+        intent="supplier_query",
+        supplier_question=intent_router_model.SupplierQuestion(
+            data="purchases",
+            ranking="top_spend",
+            quote="sabse jada stock kharida",
+        ),
+        context_relation="standalone",
+    )
+    decision = intent_router_model.resolve(wire, {}, "SABSE JADA HAMNE KONSA STOCK KHARIDA")
+    assert decision.intent == "purchase_history_read"
+    assert decision.ranking == "top_spend"
+    assert decision.item_name is None
+
+    # Invalid ranking on stock_read must fail closed
+    with pytest.raises(ValueError, match="Unexpected ranking"):
+        intent_router.RouteDecision(
+            intent="stock_read",
+            relation="standalone",
+            handler="domain_read",
+            item_name="*",
+            ranking="top_spend",
+            reason="invalid",
+        )
+
+    records = [
+        {"supplier": "TimeNet", "item": "Processor i3", "quantity": "12", "unit": "Nos", "rate": "9950", "amount": "119400"},
+        {"supplier": "TimeNet", "item": "LED Monitor", "quantity": "12", "unit": "Nos", "rate": "7600", "amount": "91200"},
+        {"supplier": "Sharma Traders", "item": "Cement", "quantity": "25", "unit": "bags", "rate": "350", "amount": "8750"},
+    ]
+    ranked_spend = supplier_purchase_read._compute_purchase_rankings(records, "top_spend")
+    assert ranked_spend is not None
+    assert ranked_spend["top_by_spend"][0]["item"] == "Processor i3"
+    assert ranked_spend["top_by_spend"][0]["amount"] == "119400"
+    assert "₹1,19,400" in ranked_spend["headline"]
+    # Units stay strictly separated (bags vs Nos are never summed together)
+    assert set(ranked_spend["top_by_qty_by_unit"]) == {"Nos", "bags"}
+    assert ranked_spend["top_by_qty_by_unit"]["bags"][0]["item"] == "Cement"
+    assert ranked_spend["top_by_qty_by_unit"]["bags"][0]["quantity"] == "25"
+    assert "+1 aur, 12 Nos each" in ranked_spend["headline"]
+
+    ranked_sup = supplier_purchase_read._compute_purchase_rankings(records, "top_supplier")
+    assert ranked_sup["top_suppliers"][0]["supplier"] == "TimeNet"
+    assert ranked_sup["top_suppliers"][0]["amount"] == "210600"
+    assert "₹2,10,600" in ranked_sup["headline"]
+
+
+@pytest.mark.asyncio
+async def test_purchase_ranking_end_to_end_live_read(monkeypatch: pytest.MonkeyPatch):
+    company, _, catalog, els = _build_fixture_company_and_catalog()
+    sharma, timenet = els["Sharma Traders"], els["TimeNet"]
+    cement, monitor = els["Cement"], els["LED Monitor"]
+    today_iso = sync.now().astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    recs_map = {
+        "Sharma Traders": [_make_record(sharma, cement, voucher_id="v1", entry_date=today_iso, qty="25", unit="bags", rate="350", amount="8750", invoice_number="SH-1")],
+        "TimeNet": [_make_record(timenet, monitor, voucher_id="v2", entry_date=today_iso, qty="12", unit="Nos", rate="7600", amount="91200", invoice_number="TN-1")],
+        "Philixa GST TEST Supplier Local": [],
+        "Philixa GST TEST Supplier Interstate": [],
+    }
+
+    async def fake_op(db_arg, comp, kind, **kw):
+        sup = kw["payload"]["supplier"]
+        recs = recs_map[sup]
+        binding = {"company": comp.name, "identity": comp.identity, "query": digest_query(kw["payload"])}
+        if "page" in kw:
+            return {**binding, "generation": "c" * 32, "page": 0, "records": recs}
+        return {
+            **binding,
+            "generation": "c" * 32,
+            "complete": True,
+            "collected_at": sync.now().isoformat(),
+            "count": len(recs),
+            "hashes": [hashlib.sha256(json.dumps(recs, sort_keys=True).encode()).hexdigest()] if recs else [],
+        }
+
+    def wire_fn(msg, ctx):
+        return {
+            "intent": "supplier_query",
+            "supplier_question": {"data": "purchases", "ranking": "top_spend", "quote": msg},
+            "context_relation": "standalone",
+        }
+
+    _patch_common_router(monkeypatch, company, catalog, wire_fn=wire_fn)
+    monkeypatch.setattr(sync, "operation", fake_op)
+    db = _ChatReadDB()
+    res = await routes_business.command(
+        CommandRequest(text="SABSE JADA HAMNE KONSA STOCK KHARIDA", request_id=secrets.token_hex(16)),
+        _principal(),
+        db,
+    )
+    assert res["response_kind"] == "purchase_history"
+    assert res["ranking"] == "top_spend"
+    assert res["ranking_summary"]["top_by_spend"][0]["item"] == "LED Monitor"
+    assert "₹91,200" in res["ranking_summary"]["headline"]
+    assert res["history_summary"][0]["item"] == "LED Monitor"
+
 
 
 

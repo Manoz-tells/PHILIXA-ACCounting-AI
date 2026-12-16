@@ -8,8 +8,9 @@ from pydantic import ValidationError
 from app.database.session import AsyncSessionLocal
 from app.models.tally import TallyAction
 from app.models.purchase_draft import PurchaseDraft
-from app.services import purchase_draft_service as drafts, tally_sync as sync
-from app.services.tally_connector import TallyError
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.tally import tally_sync as sync
+from app.services.tally.tally_connector import TallyError
 import scripts.test_tally_sync as fixtures
 
 
@@ -18,7 +19,7 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         await fixtures.DurableTests.asyncSetUp(self)
         from scripts.purchase_fixture_support import master_ids
         await master_ids(self.db,self.company.id)
-        guard=patch('app.services.purchase_memory_service.live_check',AsyncMock())
+        guard=patch('app.services.purchase.purchase_memory_service.live_check',AsyncMock())
         guard.start();self.addCleanup(guard.stop)
     asyncTearDown = fixtures.DurableTests.asyncTearDown
 

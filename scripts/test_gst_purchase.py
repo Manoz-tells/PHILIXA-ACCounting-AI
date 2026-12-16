@@ -11,9 +11,10 @@ from unittest.mock import patch,AsyncMock
 from xml.etree import ElementTree as ET
 from sqlalchemy import select
 from fastapi import HTTPException
-from app.services import tally_gst_purchase as gst,purchase_draft_service as drafts,purchase_tax_service as service,tally_sync as sync
-from app.services.tally_connector import TallyError,TallyRejected,tag,name,parse_xml
-from app.services.tally_sync_protocol import serialize_catalog,deserialize_catalog
+from app.services.tally import tally_gst_purchase as gst, tally_sync as sync
+from app.services.purchase import purchase_draft_service as drafts, purchase_tax_service as service
+from app.services.tally.tally_connector import TallyError,TallyRejected,tag,name,parse_xml
+from app.services.tally.tally_sync_protocol import serialize_catalog,deserialize_catalog
 from app.models.tally import TallySnapshot,TallyAction
 import scripts.test_tally_sync as fixtures
 
@@ -146,7 +147,7 @@ class NativeShape(unittest.IsolatedAsyncioTestCase):
 class Durable(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixtures.DurableTests.asyncSetUp(self)
-        guard=patch('app.services.purchase_memory_service.live_check',AsyncMock())
+        guard=patch('app.services.purchase.purchase_memory_service.live_check',AsyncMock())
         guard.start();self.addCleanup(guard.stop)
         snapshot=await self.db.get(TallySnapshot,self.company.id);snapshot.catalog=serialize_catalog(catalog());await self.db.commit()
     asyncTearDown=fixtures.DurableTests.asyncTearDown
@@ -185,13 +186,13 @@ class BridgeV8(Durable):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         # Existing pre-Day-7 GST actions remain on v8; new guarded actions use v9.
-        guard=patch('app.services.purchase_memory_service.prepare_preview',AsyncMock())
+        guard=patch('app.services.purchase.purchase_memory_service.prepare_preview',AsyncMock())
         guard.start();self.addCleanup(guard.stop)
     async def test_legacy_helper_cannot_consume_gst_job(self):
         from redis.asyncio import Redis
         from app.core.config import get_settings
         from app.models.tally import TallyDevice
-        from app.services import tally_bridge as bridge
+        from app.services.tally import tally_bridge as bridge
         from app.api.v1 import routes_tally_bridge as routes
         import json
         async def redis_client():return Redis.from_url(get_settings().redis_url,decode_responses=True)

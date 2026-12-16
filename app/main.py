@@ -45,14 +45,14 @@ configure_logging()
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not settings.skip_startup_checks:
         await init_db()
-    from app.services.business_router import frontdoor_enabled as routing_enabled
+    from app.services.routing.business_router import frontdoor_enabled as routing_enabled
     if routing_enabled():
-        from app.services.intent_router_model import warm
+        from app.services.routing.intent_router_model import warm
         try:await warm()
         except Exception:
             import logging
             logging.getLogger(__name__).warning('Routing initialization unavailable; semantic requests fail closed.')
-    from app.services.ai_engine_manager import transport_lifespan
+    from app.ai.engine_manager import transport_lifespan
     async with core_lifespan(app), transport_lifespan():
         yield
 

@@ -1,4 +1,4 @@
-import app.services.ai_routing_service as ai_routing_service_module
+import app.ai.routing_service as ai_routing_service_module
 import app.services.meeting_processing_service as meeting_processing_service_module
 from app.ai.provider import AIExtractionError
 from fastapi.testclient import TestClient

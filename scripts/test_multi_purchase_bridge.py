@@ -7,8 +7,9 @@ from unittest.mock import patch,AsyncMock
 from redis.asyncio import Redis
 from app.core.config import get_settings
 from app.models.tally import TallyDevice
-from app.services import tally_bridge as bridge,tally_sync as sync,purchase_draft_service as drafts
-from app.services.tally_connector import TallyError
+from app.services.tally import tally_bridge as bridge, tally_sync as sync
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.tally.tally_connector import TallyError
 from app.api.v1 import routes_tally_bridge as routes
 import scripts.test_tally_sync as fixtures
 
@@ -20,7 +21,7 @@ class BridgeV7(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await fixtures.DurableTests.asyncSetUp(self)
         # Exercise an already-created pre-Day-7 v7 action; new Bills require v9.
-        guard=patch('app.services.purchase_memory_service.prepare_preview',AsyncMock())
+        guard=patch('app.services.purchase.purchase_memory_service.prepare_preview',AsyncMock())
         guard.start();self.addCleanup(guard.stop)
     asyncTearDown=fixtures.DurableTests.asyncTearDown
 

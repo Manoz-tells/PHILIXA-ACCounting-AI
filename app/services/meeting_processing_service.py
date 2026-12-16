@@ -17,7 +17,7 @@ from app.models.client import Client
 from app.models.enums import MeetingSourceType, MeetingStatus
 from app.models.meeting import Meeting
 from app.schemas.meeting_note import MeetingNoteProcessRequest
-from app.services.ai_routing_service import AIRoutingService
+from app.ai.routing_service import AIRoutingService
 from app.services.client_identification_service import ClientIdentificationService
 from app.services.commitment_service import CommitmentService
 from app.services.json_utils import from_json, to_json

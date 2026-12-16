@@ -5,7 +5,7 @@ from sqlalchemy import select,func
 from fastapi import HTTPException
 from app.models.tally import TallyAction
 from app.models.purchase_draft import PurchaseDraft,PurchaseDraftEvent
-from app.services import goods_receipt_service as receipts,purchase_conversation as chat,purchase_draft_service as drafts
+from app.services.purchase import goods_receipt_service as receipts, purchase_conversation as chat, purchase_draft_service as drafts
 import scripts.test_purchase_conversation as conversation_fixture
 
 class Receipts(unittest.IsolatedAsyncioTestCase):

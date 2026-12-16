@@ -1,9 +1,9 @@
 import copy,secrets,unittest
 from types import SimpleNamespace
 from fastapi import HTTPException
-from app.services import bill_evaluation_service as evaluation,purchase_draft_service as drafts
+from app.services.purchase import bill_evaluation_service as evaluation, purchase_draft_service as drafts
 from app.models.purchase_draft import PurchaseDraft
-from app.services.tally_sync import now
+from app.services.tally.tally_sync import now
 import scripts.test_tally_sync as fixtures
 
 CONTENT=dict(party_name='Supplier',invoice_number='D9-METRICS',entry_date='2026-10-02',lines=[dict(item_name='Cement',quantity='2',rate='100',unit='bags')])
@@ -37,7 +37,7 @@ class Metrics(unittest.IsolatedAsyncioTestCase):
     async def test_cached_extraction_attempt_records_latency_and_local_cost(self):
         from app.models.bill_document import BillDocument
         from app.models.bill_evaluation import BillEvaluationMetric
-        from app.services.invoice_extraction_jobs import extract_bill_document
+        from app.services.ocr.invoice_extraction_jobs import extract_bill_document
         from sqlalchemy import select
         raw=dict(supplier_name='Supplier',buyer_name='Pilot Test',invoice_number='D9-CACHED',invoice_date='2026-10-02',lines=[dict(item_name='Cement',quantity='2',unit='bags',rate='100')],total_amount=200,confidence={})
         doc=BillDocument(id=secrets.token_hex(16),organization_id=self.org,user_id=self.user,company_id=self.cid,filename='dummy.pdf',media_type='application/pdf',size=1,sha256=secrets.token_hex(32),object_key='synthetic',status='ready',page_count=1,attempts=0,generation=0,created_at=now(),updated_at=now(),extraction_status='queued',extraction_generation=1,extraction_result=raw)
@@ -58,7 +58,7 @@ class Scoring(unittest.TestCase):
         from decimal import Decimal
         import scripts.test_gst_purchase as masters
         bills=json.loads(Path('scripts/fixtures/day9/golden.json').read_text())['bills']
-        from app.services.tally_connector import value
+        from app.services.tally.tally_connector import value
         for b in bills:
             self.assertEqual(b['supplier_gstin'],value(masters.catalog(b['inter'])['ledgers'][0],'PARTYGSTIN'))
             self.assertEqual(Decimal(b['taxable_total'])+sum(map(Decimal,b['expected_taxes'].values()))+Decimal(b['round_off']),Decimal(b['invoice_total']))

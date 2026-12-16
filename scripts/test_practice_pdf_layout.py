@@ -3,14 +3,14 @@ import unittest
 from pathlib import Path
 from decimal import Decimal as D
 from unittest.mock import patch,AsyncMock
-from app.services import invoice_extraction as e
-from app.services.invoice_ai_budget import BudgetPaused
+from app.services.ocr import invoice_extraction as e
+from app.services.ocr.invoice_ai_budget import BudgetPaused
 
 class PracticeLayout(unittest.IsolatedAsyncioTestCase):
  async def test_free_pipeline_with_configured_key_and_disabled_budget(self):
   data=Path('scripts/fixtures/release/practice-layout.pdf').read_bytes()
   settings=type('S',(),{'gemini_api_key':'never-send','ai_api_key':''})()
-  with patch.object(e,'get_settings',return_value=settings),patch('app.services.invoice_ai_budget.limits',side_effect=BudgetPaused()),patch.object(e,'_post_invoice_json',AsyncMock(side_effect=AssertionError('cloud forbidden'))) as cloud:
+  with patch.object(e,'get_settings',return_value=settings),patch('app.services.ocr.invoice_ai_budget.limits',side_effect=BudgetPaused()),patch.object(e,'_post_invoice_json',AsyncMock(side_effect=AssertionError('cloud forbidden'))) as cloud:
    raw=await e.extract_invoice_data(data,'application/pdf')
   cloud.assert_not_awaited()
   self.assertEqual(raw['buyer_name'],'Philixa Test')

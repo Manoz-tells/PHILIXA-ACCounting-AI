@@ -16,9 +16,9 @@ from app.models.organization import Organization
 from app.models.user import User
 from app.models.organization_membership import OrganizationMembership
 from app.models.tally import TallyReadCompany, TallyDevice, TallySnapshot, TallyAction, TallyConnection
-from app.services import tally_sync as sync, tally_sync_protocol as protocol, tally_stock as stock
-from app.services import portfolio_copilot_service as graph, business_command_service as commands
-from app.services.tally_connector import TallyError, TallyRejected, name, stock_row, voucher_xml
+from app.services.tally import tally_sync as sync, tally_sync_protocol as protocol, tally_stock as stock
+from app.services.routing import portfolio_copilot_service as graph, business_command_service as commands
+from app.services.tally.tally_connector import TallyError, TallyRejected, name, stock_row, voucher_xml
 from scripts.test_tally import FakeTally, node
 
 def catalog():

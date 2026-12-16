@@ -1,7 +1,7 @@
 import copy,json,unittest
 from pathlib import Path
-from app.services.local_invoice_ocr import parse_tokens
-from app.services.invoice_extraction import verify_and_match
+from app.services.ocr.local_invoice_ocr import parse_tokens
+from app.services.ocr.invoice_extraction import verify_and_match
 class LocalInvoice(unittest.TestCase):
  def test_wrapped_header_does_not_steal_gst_or_serial_column(self):
   for name,qty,rate,total in [('clean','7','80.00','660.80'),('tilted','6','100.00','708.00')]:

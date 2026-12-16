@@ -2,11 +2,11 @@
 import asyncio,secrets,unittest
 from unittest.mock import patch
 from app.models.tally import TallyDevice,TallySnapshot
-from app.services import tally_bridge as bridge,tally_sync as sync
-from app.services.tally_connector import TallyError
-from app.services.tally_purchase_history import validate_query
-from app.services.purchase_identity import exact_master,master_identity
-from app.services.tally_sync_protocol import deserialize_catalog
+from app.services.tally import tally_bridge as bridge, tally_sync as sync
+from app.services.tally.tally_connector import TallyError
+from app.services.tally.tally_purchase_history import validate_query
+from app.services.purchase.purchase_identity import exact_master,master_identity
+from app.services.tally.tally_sync_protocol import deserialize_catalog
 from app.api.v1 import routes_tally_bridge as routes
 from scripts.test_purchase_memory_bridge import redis_client
 from scripts.test_purchase_memory import MemoryTests

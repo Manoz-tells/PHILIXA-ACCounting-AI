@@ -81,7 +81,7 @@ def build():
                 'approval':'replaced_by_philixa_durable_approval','audit':'workspace_scoped_audit_adapter_required'}[category]})
     (BUILD / 'registry.json').write_text(json.dumps({'commit': PIN, 'tools': registry}, indent=2), encoding='utf-8')
     # Registry travels with the server and the server-side policy package.
-    target = ROOT / 'app' / 'services' / 'tally_mcp_registry.json'
+    target = ROOT / 'app' / 'services' / 'tally' / 'tally_mcp_registry.json'
     shutil.copy2(BUILD / 'registry.json', target)
     original = provenance['files']
     files = {str(p.relative_to(BUILD)).replace('\\','/'): digest(p) for folder in ('dist','templates')

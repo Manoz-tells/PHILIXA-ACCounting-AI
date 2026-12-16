@@ -5,7 +5,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from app.services import business_command_service as commands
+from app.services.routing import business_command_service as commands
 
 
 class ContextTests(unittest.IsolatedAsyncioTestCase):

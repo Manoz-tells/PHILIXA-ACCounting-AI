@@ -2,7 +2,7 @@
 import unittest,json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock,patch
-from app.services.embedded_invoice_layout import page_invoice,extract_document
+from app.services.ocr.embedded_invoice_layout import page_invoice,extract_document
 
 
 class Page:
@@ -56,12 +56,12 @@ class LayoutTests(unittest.TestCase):
 
 class PipelineTests(unittest.IsolatedAsyncioTestCase):
     async def test_layout_result_does_not_call_paid_vision(self):
-        from app.services.invoice_extraction import extract_invoice_data
+        from app.services.ocr.invoice_extraction import extract_invoice_data
         local={'_page_count':2,'_source_text':'readable','lines':[{'quantity':'1'}],
             'extraction_method':'embedded_layout','multiple_invoices_detected':True}
         async def parse(data,operation,page=None):return json.dumps(local).encode() if operation=='extract' else b'image'
-        with patch('app.services.invoice_extraction.doc_service.parse',side_effect=parse),patch(
-            'app.services.invoice_extraction.call_gemini_multimodal_extraction',AsyncMock(side_effect=AssertionError('No provider call'))) as provider:
+        with patch('app.services.ocr.invoice_extraction.doc_service.parse',side_effect=parse),patch(
+            'app.services.ocr.invoice_extraction.call_gemini_multimodal_extraction',AsyncMock(side_effect=AssertionError('No provider call'))) as provider:
             result=await extract_invoice_data(b'input','application/pdf')
             self.assertEqual(result['extraction_method'],'embedded_layout');provider.assert_not_awaited()
 

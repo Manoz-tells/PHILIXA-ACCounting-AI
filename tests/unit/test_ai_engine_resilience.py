@@ -19,24 +19,12 @@ import app.database.session as db_session
 from app.jobs import task_agent_jobs
 from app.jobs.task_agent_jobs import quota_wait
 from app.models.groq_quota import GroqQuotaCooldown, GroqQuotaRequest
-from app.services import (
-    ai_engine_manager,
-    intent_router,
-    intent_router_model,
-    master_creation_service,
-    purchase_agent,
-    purchase_checkpoint,
-    purchase_conversation,
-    purchase_memory_service,
-    purchase_native_context,
-    repeat_purchase,
-    task_agent_model,
-    task_agent_runtime,
-    task_agent_service,
-    task_agent_tools,
-)
-from app.services.ai_engine_manager import EngineRequestError, call_gemini_json
-from app.services.task_agent_model import AgentProviderUnavailable
+from app.ai import engine_manager as ai_engine_manager
+from app.services.routing import intent_router, intent_router_model
+from app.services.purchase import master_creation_service, purchase_agent, purchase_checkpoint, purchase_conversation, purchase_memory_service, purchase_native_context, repeat_purchase
+from app.services.agent import task_agent_model, task_agent_runtime, task_agent_service, task_agent_tools
+from app.ai.engine_manager import EngineRequestError, call_gemini_json
+from app.services.agent.task_agent_model import AgentProviderUnavailable
 
 
 class _FakeResponse:
@@ -918,4 +906,175 @@ def test_purchase_agent_state_returns_available_units_for_single_and_multi_missi
     assert res_multi["purchase_assistant"]["available_units"] == ["Nos", "Pcs"]
     assert "laptop" in res_multi["response"].lower()
     assert "mouse" in res_multi["response"].lower()
+
+
+def test_gemini_thinking_config_matches_model_generation(monkeypatch: pytest.MonkeyPatch):
+    captured_payloads: list[dict] = []
+
+    class _FakeClient:
+        async def post(self, url: str, **kwargs):
+            captured_payloads.append(kwargs["json"])
+            return _FakeResponse(200, _gemini_ok_payload())
+
+    class _FakeClientCM:
+        async def __aenter__(self):
+            return _FakeClient()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(ai_engine_manager, "get_settings", lambda: SimpleNamespace(gemini_api_key="test-gemini-key"))
+    monkeypatch.setattr(ai_engine_manager, "gemini_client", lambda: _FakeClientCM())
+    monkeypatch.setenv("PHILIXA_GEMINI_THINKING_LEVEL", "minimal")
+
+    monkeypatch.setenv("PHILIXA_GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("PHILIXA_GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    asyncio.run(call_gemini_json("sys", "user", timeout_seconds=8))
+    assert captured_payloads[-1]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
+
+    monkeypatch.setenv("PHILIXA_GEMINI_MODEL", "gemini-2.5-flash")
+    asyncio.run(call_gemini_json("sys", "user", timeout_seconds=8))
+    assert captured_payloads[-1]["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_gemini_404_retries_fallback_and_fails_over_to_groq(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("PHILIXA_GEMINI_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("PHILIXA_GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite")
+    called_urls = _patch_gemini_client(
+        monkeypatch,
+        [_FakeResponse(404), _FakeResponse(200, _gemini_ok_payload())],
+    )
+    output, usage = asyncio.run(call_gemini_json("sys", "user", timeout_seconds=8))
+    assert output == '{"intent": "general_chat"}'
+    assert usage["model"] == "gemini-3.1-flash-lite"
+    assert len(called_urls) == 2
+
+    # When both Gemini models return 404 or timeout, classify() fails over cleanly to Groq.
+    monkeypatch.setattr(intent_router_model, "ready", lambda: True)
+    monkeypatch.setattr(ai_engine_manager, "get_active_engine", AsyncMock(return_value="gemini"))
+    monkeypatch.setattr(
+        intent_router_model,
+        "get_settings",
+        lambda: SimpleNamespace(ai_api_key="groq-key", groq_api_key="", gemini_api_key="gem-key"),
+    )
+    monkeypatch.setattr(groq_gateway, "enabled", lambda: True)
+    groq_wire = intent_router_model.WireRoute(
+        intent="stock_read",
+        item_name="*",
+        context_relation="standalone",
+    ).model_dump_json()
+    monkeypatch.setattr(
+        intent_router_model,
+        "_classify_groq",
+        AsyncMock(return_value=(groq_wire, {"usage": {"total_tokens": 50}})),
+    )
+
+    for exc in (EngineRequestError("provider_http_error", 404), ai_engine_manager.EngineTimeout({"phase": "response_headers"})):
+        monkeypatch.setattr(intent_router_model, "_classify_gemini", AsyncMock(side_effect=exc))
+        decision, meta = asyncio.run(intent_router_model.classify("mujhe stock dikhao", {}, "r" * 32))
+        assert decision.intent == "stock_read"
+        assert decision.item_name == "*"
+        assert meta["provider"] == "groq"
+        assert meta["failover_from"] == "gemini"
+
+
+def test_intent_router_maps_date_and_supplier_value_errors_explicitly(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(intent_router_model, "ready", lambda: True)
+    monkeypatch.setattr(ai_engine_manager, "get_active_engine", AsyncMock(return_value="gemini"))
+    monkeypatch.setattr(
+        intent_router_model,
+        "get_settings",
+        lambda: SimpleNamespace(ai_api_key="", groq_api_key="", gemini_api_key="gem-key"),
+    )
+    bad_supplier_wire = intent_router_model.WireRoute(
+        intent="supplier_query",
+        party_name="Hallucinated Traders",
+        supplier_question=intent_router_model.SupplierQuestion(data="purchases", quote="kharida"),
+        context_relation="standalone",
+    ).model_dump_json()
+    monkeypatch.setattr(
+        intent_router_model,
+        "_classify_gemini",
+        AsyncMock(return_value=(bad_supplier_wire, {"usage": {"provider": "gemini"}})),
+    )
+    with pytest.raises(intent_router_model.RoutingOutputError) as exc_info:
+        asyncio.run(intent_router_model.classify("kya kharida", {}, "d" * 32))
+    assert exc_info.value.diagnostic == [{"field": "evidence", "type": "supplier_query_ungrounded"}]
+
+    bad_date_wire = intent_router_model.WireRoute(
+        intent="supplier_query",
+        supplier_question=intent_router_model.SupplierQuestion(data="purchases", quote="Pichhle 30 din"),
+        time_period=intent_router.TimePeriod(
+            kind="explicit_range", from_date="2020-01-01", to_date="2020-01-31", quote="Pichhle 30 din"
+        ),
+        context_relation="standalone",
+    ).model_dump_json()
+    monkeypatch.setattr(
+        intent_router_model,
+        "_classify_gemini",
+        AsyncMock(return_value=(bad_date_wire, {"usage": {"provider": "gemini"}})),
+    )
+    with pytest.raises(intent_router_model.RoutingOutputError) as exc_info2:
+        asyncio.run(intent_router_model.classify("Pichhle 30 din me kya purchase hua?", {"today_date": "2026-12-14"}, "e" * 32))
+    assert exc_info2.value.diagnostic == [{"field": "evidence", "type": "date_evidence_mismatch"}]
+
+    inverted_range_wire = intent_router_model.WireRoute(
+        intent="supplier_query",
+        supplier_question=intent_router_model.SupplierQuestion(data="purchases", quote="02-12-2026 se 01-10-2026"),
+        time_period=intent_router.TimePeriod(
+            kind="explicit_range", from_date="2026-12-02", to_date="2026-10-01", quote="02-12-2026 se 01-10-2026"
+        ),
+        context_relation="standalone",
+    ).model_dump_json()
+    monkeypatch.setattr(
+        intent_router_model,
+        "_classify_gemini",
+        AsyncMock(return_value=(inverted_range_wire, {"usage": {"provider": "gemini"}})),
+    )
+    with pytest.raises(intent_router_model.RoutingOutputError) as exc_info3:
+        asyncio.run(intent_router_model.classify("02-12-2026 se 01-10-2026 tak kya purchase hua?", {"today_date": "2026-12-14"}, "f" * 32))
+    assert exc_info3.value.diagnostic == [{"field": "evidence", "type": "invalid_report_range"}]
+
+
+def test_wire_none_list_coercion_and_default_gemini_31(monkeypatch: pytest.MonkeyPatch):
+    full_wire = ai_engine_manager.gemini_wire_schema(intent_router_model.routing_schema())
+    assert full_wire["required"] == list(full_wire["properties"])
+    assert intent_router_model.payload("hi", {})["response_format"]["json_schema"]["strict"] is True
+
+    # Model emitting null for default empty lists / relation must coerce cleanly
+    parsed = intent_router_model.WireRoute.model_validate({
+        "intent": "analytics_query",
+        "context_relation": None,
+        "document_fields": None,
+        "master_targets": None,
+        "restrictions": None,
+        "explicit_fields": None,
+        "analytics": {
+            "op": "query",
+            "dataset": "purchase_items",
+            "metrics": None,
+            "dimensions": ["gst_rate"],
+            "parties": None,
+            "items": None,
+            "clear_filters": None,
+            "clear_period": None,
+        },
+    })
+    assert parsed.context_relation == "standalone"
+    assert parsed.document_fields == []
+    assert parsed.analytics is not None
+    assert parsed.analytics.metrics == []
+    assert parsed.analytics.parties == []
+    assert parsed.analytics.clear_filters is False
+
+    # Verify updated default primary/fallback Gemini models
+    monkeypatch.delenv("PHILIXA_GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("PHILIXA_GEMINI_FALLBACK_MODEL", raising=False)
+    called_urls = _patch_gemini_client(monkeypatch, [_FakeResponse(503), _FakeResponse(200, _gemini_ok_payload())])
+    _, usage = asyncio.run(call_gemini_json("sys", "user", timeout_seconds=8))
+    assert called_urls[0].endswith("/models/gemini-3.1-flash-lite:generateContent")
+    assert called_urls[1].endswith("/models/gemini-3.5-flash-lite:generateContent")
+    assert usage["model"] == "gemini-3.5-flash-lite"
+
+
 

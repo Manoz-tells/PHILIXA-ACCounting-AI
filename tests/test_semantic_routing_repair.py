@@ -19,20 +19,13 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from app.ai.groq_gateway import QuotaDeferred
 from app.models.agent_task import AgentTask
 from app.models.business_route import BusinessRoute
-from app.services import (
-    business_command_service,
-    business_router,
-    intent_router,
-    intent_router_model,
-    task_agent_model,
-    task_agent_runtime,
-    task_agent_service,
-)
-from app.services.ai_engine_manager import EngineRequestError
-from app.services.business_command_service import CommandRequest
-from app.services.intent_router import RouteDecision, fast_route, first_step, validate_evidence
-from app.services.intent_router_model import RoutingOutputError, WireRoute, resolve
-from app.services.task_agent_runtime import Tool, ToolResult
+from app.services.routing import business_command_service, business_router, intent_router, intent_router_model
+from app.services.agent import task_agent_model, task_agent_runtime, task_agent_service
+from app.ai.engine_manager import EngineRequestError
+from app.services.routing.business_command_service import CommandRequest
+from app.services.routing.intent_router import RouteDecision, fast_route, first_step, validate_evidence
+from app.services.routing.intent_router_model import RoutingOutputError, WireRoute, resolve
+from app.services.agent.task_agent_runtime import Tool, ToolResult
 
 
 TASK_ID = "a" * 32
@@ -254,15 +247,14 @@ def test_fast_route_ambiguous_acknowledgements_route_to_clarify_only(message: st
     assert not decision.explicit_fields
 
 
-def test_fast_route_preserves_legitimate_typed_controls_greetings_and_stock_read():
+def test_fast_route_preserves_legitimate_typed_controls_greetings_and_defers_stock():
     sel = fast_route("anything", ACTIVE_CHAT_CTX, selection=True)
     assert sel is not None and sel.handler == "domain_continuation" and sel.reason == "typed_control"
     ref = fast_route("anything", ACTIVE_CHAT_CTX, refresh=True)
     assert ref is not None and ref.handler == "domain_continuation" and ref.reason == "typed_control"
     hi = fast_route("hi", ACTIVE_CHAT_CTX)
     assert hi is not None and hi.handler == "direct_reply" and hi.intent == "greeting"
-    stock = fast_route("stock kitna hai", ACTIVE_CHAT_CTX)
-    assert stock is not None and stock.handler == "domain_read" and stock.intent == "stock_read"
+    assert fast_route("stock kitna hai", ACTIVE_CHAT_CTX) is None
 
 
 # ---------------------------------------------------------------------------
@@ -753,13 +745,13 @@ def _setup_router_env(monkeypatch: pytest.MonkeyPatch, *, task_row=None, draft_r
     monkeypatch.setattr(task_agent_service, "scoped", _fake_scoped_task)
     monkeypatch.setattr(task_agent_service, "create", _fake_create)
     monkeypatch.setattr(task_agent_service, "resume", _fake_resume)
-    monkeypatch.setattr("app.services.purchase_draft_service.scoped_draft", _fake_scoped_draft)
-    monkeypatch.setattr("app.services.purchase_draft_service.company_for", _fake_company_for)
+    monkeypatch.setattr("app.services.purchase.purchase_draft_service.scoped_draft", _fake_scoped_draft)
+    monkeypatch.setattr("app.services.purchase.purchase_draft_service.company_for", _fake_company_for)
     monkeypatch.setattr(
-        "app.services.purchase_draft_service.list_companies",
+        "app.services.purchase.purchase_draft_service.list_companies",
         AsyncMock(return_value={"companies": [{"id": COMPANY_ID, "name": "Philixa Test"}]}),
     )
-    monkeypatch.setattr("app.services.task_agent_selection.offers", lambda _t: [])
+    monkeypatch.setattr("app.services.agent.task_agent_selection.offers", lambda _t: [])
     monkeypatch.setattr(business_router, "reserve_model", AsyncMock())
     return fake_db, created_calls, resumed_calls
 
@@ -816,7 +808,7 @@ def test_business_router_typed_create_masters_control_routes_and_validates_conte
             monkeypatch, task_row=task_row, draft_row=draft_row
         )
         classify_mock = AsyncMock(side_effect=AssertionError("Typed control must not call model"))
-        monkeypatch.setattr("app.services.intent_router_model.classify", classify_mock)
+        monkeypatch.setattr("app.services.routing.intent_router_model.classify", classify_mock)
 
         req = CommandRequest(
             request_id=secrets.token_hex(16),
@@ -893,7 +885,7 @@ def test_business_router_passes_routing_decision_and_restrictions_to_create_and_
             reason="semantic_purchase",
         )
         monkeypatch.setattr(
-            "app.services.intent_router_model.classify",
+            "app.services.routing.intent_router_model.classify",
             AsyncMock(return_value=(create_dec, {"total_tokens": 20})),
         )
         await business_router.route(
@@ -928,7 +920,7 @@ def test_business_router_passes_routing_decision_and_restrictions_to_create_and_
             reason="semantic_correction",
         )
         monkeypatch.setattr(
-            "app.services.intent_router_model.classify",
+            "app.services.routing.intent_router_model.classify",
             AsyncMock(return_value=(resume_dec, {"total_tokens": 25})),
         )
         await business_router.route(
@@ -967,7 +959,7 @@ def test_business_router_chat_created_draft_supports_read_only_domain_document_w
             monkeypatch, task_row=task_row, draft_row=draft_row
         )
         monkeypatch.setattr(
-            "app.services.chat_attachments.source_context", AsyncMock(return_value=[])
+            "app.services.purchase.chat_attachments.source_context", AsyncMock(return_value=[])
         )
 
         read_calls: list[dict] = []
@@ -997,7 +989,7 @@ def test_business_router_chat_created_draft_supports_read_only_domain_document_w
             AsyncMock(side_effect=AssertionError("create_tally_masters must not execute")),
         )
         monkeypatch.setattr(
-            "app.services.task_agent_tools.registry",
+            "app.services.agent.task_agent_tools.registry",
             lambda _db, _p, _cid, _st: [read_tool, master_tool],
         )
 
@@ -1011,7 +1003,7 @@ def test_business_router_chat_created_draft_supports_read_only_domain_document_w
             reason="semantic_document_question",
         )
         monkeypatch.setattr(
-            "app.services.intent_router_model.classify",
+            "app.services.routing.intent_router_model.classify",
             AsyncMock(return_value=(doc_dec, {"total_tokens": 30})),
         )
 
@@ -1059,7 +1051,7 @@ def test_business_router_preserves_non_mutation_provider_retry_stale_rev_and_iso
             reason="semantic_help",
         )
         monkeypatch.setattr(
-            "app.services.intent_router_model.classify",
+            "app.services.routing.intent_router_model.classify",
             AsyncMock(return_value=(help_dec, {})),
         )
         help_res = await business_router.route(
@@ -1087,7 +1079,7 @@ def test_business_router_preserves_non_mutation_provider_retry_stale_rev_and_iso
 
         # 2. Provider failure & explicit routing retry
         monkeypatch.setattr(
-            "app.services.intent_router_model.classify",
+            "app.services.routing.intent_router_model.classify",
             AsyncMock(side_effect=EngineRequestError("provider_http_error", 503)),
         )
         failed = await business_router.route(
@@ -1100,7 +1092,7 @@ def test_business_router_preserves_non_mutation_provider_retry_stale_rev_and_iso
         assert "task_id" not in failed
 
         monkeypatch.setattr(
-            "app.services.intent_router_model.classify",
+            "app.services.routing.intent_router_model.classify",
             AsyncMock(return_value=(help_dec, {})),
         )
         retry_id = secrets.token_hex(16)
@@ -1191,8 +1183,8 @@ def test_task_agent_service_create_and_resume_persist_and_reset_routing_decision
                 return None
 
         monkeypatch.setenv("PHILIXA_TASK_AGENT_ENABLED", "1")
-        monkeypatch.setattr("app.services.purchase_draft_service.company_for", AsyncMock(return_value=company))
-        monkeypatch.setattr("app.services.ai_engine_manager.get_active_engine", AsyncMock(return_value="groq"))
+        monkeypatch.setattr("app.services.purchase.purchase_draft_service.company_for", AsyncMock(return_value=company))
+        monkeypatch.setattr("app.ai.engine_manager.get_active_engine", AsyncMock(return_value="groq"))
         monkeypatch.setattr(task_agent_service, "enqueue", AsyncMock())
         monkeypatch.setattr(task_agent_service, "now", lambda: now)
 
@@ -1553,7 +1545,7 @@ def test_seed_entry_context_respects_routing_decision_and_no_draft_mutation():
 def test_real_read_bill_fields_supports_chat_created_draft_and_blocks_foreign_draft(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    from app.services.task_agent_tools import registry
+    from app.services.agent.task_agent_tools import registry
 
     async def _run():
         chat_draft = SimpleNamespace(
@@ -1582,9 +1574,9 @@ def test_real_read_bill_fields_supports_chat_created_draft_and_blocks_foreign_dr
                 return foreign_draft
             raise HTTPException(404, "Draft unavailable")
 
-        monkeypatch.setattr("app.services.purchase_draft_service.scoped_draft", _fake_scoped_draft)
+        monkeypatch.setattr("app.services.purchase.purchase_draft_service.scoped_draft", _fake_scoped_draft)
         monkeypatch.setattr(
-            "app.services.purchase_draft_service.company_for",
+            "app.services.purchase.purchase_draft_service.company_for",
             AsyncMock(return_value=SimpleNamespace(id=COMPANY_ID, name="Philixa Test")),
         )
 

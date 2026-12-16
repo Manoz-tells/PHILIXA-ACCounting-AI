@@ -2,9 +2,10 @@ import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from app.services import tally_suppliers as suppliers, business_command_service as commands
-from app.services import portfolio_copilot_service as graph
-from app.services.tally_sync_protocol import serialize_catalog
+from app.services.tally import tally_suppliers as suppliers
+from app.services.routing import business_command_service as commands
+from app.services.routing import portfolio_copilot_service as graph
+from app.services.tally.tally_sync_protocol import serialize_catalog
 from scripts.test_tally import node
 
 

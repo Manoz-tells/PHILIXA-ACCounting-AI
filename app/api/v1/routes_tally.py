@@ -7,8 +7,8 @@ from app.core.dependencies import CurrentPrincipal
 from app.database.session import get_db
 from app.core.redis import get_redis_client
 from app.models.tally import TallyConnection
-from app.services.tally_connector import TallyConnector,TallyError,name,value
-from app.services.tally_business import admin,safe_catalog,confirm_action
+from app.services.tally.tally_connector import TallyConnector,TallyError,name,value
+from app.services.tally.tally_business import admin,safe_catalog,confirm_action
 
 router=APIRouter(prefix='/integrations/tally',tags=['Tally pilot'])
 
@@ -26,10 +26,10 @@ class ProbeRequest(BaseModel):
 
 
 async def configuration_catalog(db,principal,company):
-    from app.services.tally_stock import resolve_scope
-    from app.services.business_command_service import ParsedCommand
-    from app.services.tally_sync import saved_snapshot,refresh_company
-    from app.services.tally_sync_protocol import deserialize_catalog
+    from app.services.tally.tally_stock import resolve_scope
+    from app.services.routing.business_command_service import ParsedCommand
+    from app.services.tally.tally_sync import saved_snapshot,refresh_company
+    from app.services.tally.tally_sync_protocol import deserialize_catalog
     rows=await resolve_scope(db,principal,ParsedCommand(intent='stock_read',company_query=company))
     exact=[r for r in rows if r.name==company]
     if exact:
@@ -67,8 +67,8 @@ async def test(request:ProbeRequest,principal:CurrentPrincipal,db:AsyncSession=D
         if not request.company:
             # Direct function callers in legacy tests do not supply a session.
             if isinstance(db,AsyncSession):
-                from app.services.tally_stock import resolve_scope
-                from app.services.business_command_service import ParsedCommand
+                from app.services.tally.tally_stock import resolve_scope
+                from app.services.routing.business_command_service import ParsedCommand
                 permitted=await resolve_scope(db,principal,ParsedCommand(intent='stock_read'))
                 if permitted:return {'companies':[c.name for c in permitted]}
             return {'companies':[name(c) for c in await connector.collection('Company')]}
@@ -89,8 +89,8 @@ async def configure(request:ConnectionRequest,principal:CurrentPrincipal,db:Asyn
         candidate=TallyConnection(organization_id=principal.organization_id,**request.model_dump())
         if catalog['non_gst']:safe_catalog(catalog,candidate)
         else:
-            from app.services.tally_gst_purchase import validate_setup
-            from app.services.tally_sync import config_data
+            from app.services.tally.tally_gst_purchase import validate_setup
+            from app.services.tally.tally_sync import config_data
             validate_setup(catalog,config_data(candidate))
     except TallyError as exc:
         raise HTTPException(422,str(exc))
@@ -106,9 +106,9 @@ async def configure(request:ConnectionRequest,principal:CurrentPrincipal,db:Asyn
         db.add(candidate)
     gst_ledgers_configured=False
     if not catalog['non_gst'] and request.test_company:
-        from app.services.tally_stock import resolve_scope
-        from app.services.business_command_service import ParsedCommand
-        from app.services.purchase_tax_service import maybe_create_default_profile
+        from app.services.tally.tally_stock import resolve_scope
+        from app.services.routing.business_command_service import ParsedCommand
+        from app.services.purchase.purchase_tax_service import maybe_create_default_profile
         matches=[r for r in await resolve_scope(db,principal,ParsedCommand(intent='stock_read',company_query=request.company)) if r.name==request.company]
         if len(matches)==1:
             gst_ledgers_configured=await maybe_create_default_profile(db,matches[0].id,catalog)
@@ -138,9 +138,9 @@ async def action_status(token:str,principal:CurrentPrincipal,db:AsyncSession=Dep
 
 @router.get('/sync')
 async def sync_status(principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)):
-    from app.services.tally_stock import resolve_scope
-    from app.services.business_command_service import ParsedCommand
-    from app.services.tally_sync import saved_snapshot
+    from app.services.tally.tally_stock import resolve_scope
+    from app.services.routing.business_command_service import ParsedCommand
+    from app.services.tally.tally_sync import saved_snapshot
     rows=await resolve_scope(db,principal,ParsedCommand(intent='stock_read'))
     companies=[]
     for row in rows:
@@ -149,7 +149,7 @@ async def sync_status(principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)
         companies.append({'company_id':row.id,'company':row.name,'last_synced_at':snapshot.collected_at.isoformat() if snapshot else None,
                           'as_of':snapshot.as_of if snapshot else None,'refresh_requested':row.refresh_requested})
     from app.models.tally import TallyAction
-    from app.services.tally_sync import action_result
+    from app.services.tally.tally_sync import action_result
     actions=list((await db.scalars(select(TallyAction).where(TallyAction.organization_id==principal.organization_id,
         TallyAction.user_id==principal.user_id,TallyAction.session_id==principal.session_id,
         TallyAction.company_id.in_([c.id for c in rows])).order_by(TallyAction.created_at.desc()).limit(50))).all())
@@ -157,8 +157,8 @@ async def sync_status(principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)
 
 @router.post('/companies/{company_id}/refresh')
 async def refresh_request(company_id:str,principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)):
-    from app.services.tally_stock import resolve_scope
-    from app.services.business_command_service import ParsedCommand
+    from app.services.tally.tally_stock import resolve_scope
+    from app.services.routing.business_command_service import ParsedCommand
     rows=await resolve_scope(db,principal,ParsedCommand(intent='stock_read',company_id=company_id))
     if len(rows)!=1:raise HTTPException(404,'Permitted company nahi mili.')
     rows[0].refresh_requested=True;await db.commit()
@@ -174,11 +174,11 @@ async def cancel_action(token:str,principal:CurrentPrincipal,db:AsyncSession=Dep
 @router.post('/actions/{token}/review')
 async def count_review(token:str,principal:CurrentPrincipal,db:AsyncSession=Depends(get_db)):
     from app.models.tally import TallyAction
-    from app.services.tally_count import review
+    from app.services.tally.tally_count import review
     action=await db.get(TallyAction,token)
     if action is None:raise HTTPException(404,'Count draft unavailable.')
     if action.backend=='mcp':
-        from app.services.tally_mcp_service import review_write
+        from app.services.tally.tally_mcp_service import review_write
         return await review_write(db,principal,action)
     try:return await review(db,principal,action)
     except TallyError as exc:raise HTTPException(409,str(exc))

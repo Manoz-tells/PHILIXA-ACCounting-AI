@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from app.services.tally_transport import async_client, sync_client, tls_context
+from app.services.tally.tally_transport import async_client, sync_client, tls_context
 
 
 class TransportTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class TransportTests(unittest.TestCase):
             self.assertFalse(Path(missing).exists())
 
     def test_missing_packaged_ca_is_explicit(self):
-        with patch('app.services.tally_transport.ca_path', return_value=Path('no-such-ca.pem')):
+        with patch('app.services.tally.tally_transport.ca_path', return_value=Path('no-such-ca.pem')):
             with self.assertRaisesRegex(FileNotFoundError,'CA resource missing'): sync_client()
 
     def test_verification_cannot_be_overridden(self):

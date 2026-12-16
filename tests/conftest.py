@@ -340,7 +340,7 @@ def client_app() -> Generator[TestClient, None, None]:
     app.router.lifespan_context = noop_lifespan
     with patch("app.ai.provider.get_ai_provider", return_value=heuristic_provider), \
          patch("app.services.meeting_processing_service.get_ai_provider", return_value=heuristic_provider), \
-         patch("app.services.ai_routing_service.get_ai_provider", return_value=heuristic_provider):
+         patch("app.ai.routing_service.get_ai_provider", return_value=heuristic_provider):
         try:
             with TestClient(app) as test_client:
                 yield test_client
@@ -379,7 +379,7 @@ async def async_client(async_db_session: AsyncSession) -> AsyncGenerator[httpx.A
     transport = httpx.ASGITransport(app=app)
     with patch("app.ai.provider.get_ai_provider", return_value=heuristic_provider), \
          patch("app.services.meeting_processing_service.get_ai_provider", return_value=heuristic_provider), \
-         patch("app.services.ai_routing_service.get_ai_provider", return_value=heuristic_provider):
+         patch("app.ai.routing_service.get_ai_provider", return_value=heuristic_provider):
         async with httpx.AsyncClient(transport=transport, base_url="http://test", cookies={}) as client:
             yield client
     app.dependency_overrides.clear()

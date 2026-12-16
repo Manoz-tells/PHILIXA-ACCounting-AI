@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.dependencies import CurrentPrincipal
 from app.database.session import get_db
-from app.services.voice_assistant import VoiceAssistantService
+from app.services.voice.voice_assistant import VoiceAssistantService
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/voice", tags=["Voice Assistant"])

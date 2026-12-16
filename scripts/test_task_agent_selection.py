@@ -7,10 +7,11 @@ from fastapi import HTTPException
 from app.database.session import AsyncSessionLocal
 from app.models.agent_task import AgentTask
 from app.models.tally import TallySnapshot
-from app.services import task_agent_service as tasks,purchase_draft_service as drafts
-from app.services.task_agent_selection import offers
-from app.services.purchase_identity import exact_master,master_identity,master_fingerprint
-from app.services.tally_sync_protocol import deserialize_catalog
+from app.services.agent import task_agent_service as tasks
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.agent.task_agent_selection import offers
+from app.services.purchase.purchase_identity import exact_master,master_identity,master_fingerprint
+from app.services.tally.tally_sync_protocol import deserialize_catalog
 import scripts.test_tally_sync as fixtures
 
 class SelectionTests(unittest.IsolatedAsyncioTestCase):
@@ -46,8 +47,8 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         state['observations'][-1]['data']['purchase_context']={'supplier_suggestion':hint}
         self.task.state=state;await self.db.commit()
         request=tasks.TaskResume(expected_revision=0,request_id='repeat-done-12345678',message='done')
-        with patch('app.services.purchase_native_context.conversation_history',new=AsyncMock(return_value={'supplier_suggestion':hint})), \
-             patch('app.services.task_agent_model.choose',new=AsyncMock()) as model:
+        with patch('app.services.purchase.purchase_native_context.conversation_history',new=AsyncMock(return_value={'supplier_suggestion':hint})), \
+             patch('app.services.agent.task_agent_model.choose',new=AsyncMock()) as model:
             result=await tasks.resume(self.db,self.principal,self.task.id,request)
             model.assert_not_awaited()
         saved=await drafts.read_draft(self.db,self.principal,result['draft_id'])
@@ -60,7 +61,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_exact_choice_zero_model_calls_and_idempotent(self):
         request=self.request()
-        with patch('app.services.task_agent_model.choose',AsyncMock()) as model:
+        with patch('app.services.agent.task_agent_model.choose',AsyncMock()) as model:
             first=await tasks.resume(self.db,self.principal,self.task.id,request)
             second=await tasks.resume(self.db,self.principal,self.task.id,request)
             self.assertEqual(first['revision'],second['revision']);model.assert_not_awaited()
@@ -76,7 +77,7 @@ class SelectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(row.state['selection_refresh']);self.assertEqual(result['revision'],1)
     async def test_changed_snapshot_rejects_stale_offer(self):
         request=self.request();snapshot=await self.db.get(TallySnapshot,self.company.id);snapshot.generation=secrets.token_hex(16)
-        from app.services.tally_sync_protocol import serialize_catalog
+        from app.services.tally.tally_sync_protocol import serialize_catalog
         catalog=deserialize_catalog(snapshot.catalog);exact_master(catalog,'supplier','Supplier').set('ALTERID','changed')
         snapshot.catalog=serialize_catalog(catalog);await self.db.commit()
         with self.assertRaises(HTTPException) as caught:await tasks.resume(self.db,self.principal,self.task.id,request)

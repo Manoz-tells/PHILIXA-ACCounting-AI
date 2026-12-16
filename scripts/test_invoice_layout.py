@@ -2,9 +2,9 @@ import copy
 import json
 import unittest
 from unittest.mock import patch, AsyncMock
-from app.services.invoice_layout import normalize, GridParser
-from app.services.invoice_layout_review import Meaning, resolve, payload
-from app.services.ocr_semantic_invoice import Header, Line
+from app.services.ocr.invoice_layout import normalize, GridParser
+from app.services.ocr.invoice_layout_review import Meaning, resolve, payload
+from app.services.ocr.ocr_semantic_invoice import Header, Line
 
 
 def fixture():
@@ -33,7 +33,7 @@ class LayoutTests(unittest.TestCase):
         self.assertFalse(raw['posting_allowed'])
 
     def test_flat_transport_preserves_rows_and_checks_lengths(self):
-        from app.services.invoice_layout_review import FlatMeaning,selection_from_wire
+        from app.services.ocr.invoice_layout_review import FlatMeaning,selection_from_wire
         layout,selection,_=fixture()
         flat={k:[] for k in FlatMeaning.model_fields}
         flat.update(document_kind='invoice',single_invoice=True,row_kinds=['header','item'],item_amount_basis=['before_tax'])
@@ -47,7 +47,7 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'array coverage'):selection_from_wire(layout,flat)
 
     def test_column_samples_expand_source_rows_without_model_values(self):
-        from app.services.invoice_layout_review import ColumnMeaning,selection_from_wire
+        from app.services.ocr.invoice_layout_review import ColumnMeaning,selection_from_wire
         layout,selection,_=fixture()
         wire={k:[] for k in ColumnMeaning.model_fields}
         wire.update(document_kind='invoice',single_invoice=True,row_kinds=['header','item'],amount_basis='before_tax',
@@ -63,7 +63,7 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'item cell'):selection_from_wire(layout,wire)
 
     def test_column_indices_resolve_all_rows_and_reject_source_ids(self):
-        from app.services.invoice_layout_review import ColumnRoles,selection_from_wire
+        from app.services.ocr.invoice_layout_review import ColumnRoles,selection_from_wire
         layout,selection,_=fixture()
         wire={k:[] for k in ColumnRoles.model_fields}
         wire.update(document_kind='invoice',single_invoice=True,table_id='t0',row_kinds=['header','item'],amount_basis='before_tax',column_description=[0],column_quantity=[1],column_rate=[2],column_amount=[3])
@@ -76,7 +76,7 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Unknown item table'):selection_from_wire(layout,wire)
 
     def test_serial_numbers_cannot_be_item_description(self):
-        from app.services.invoice_layout_review import ColumnMeaning,selection_from_wire
+        from app.services.ocr.invoice_layout_review import ColumnMeaning,selection_from_wire
         layout,selection,_=fixture();layout.tables[0].cells[4].text='1'
         wire={k:[] for k in ColumnMeaning.model_fields}
         wire.update(document_kind='invoice',single_invoice=True,row_kinds=['header','item'],amount_basis='before_tax',sample_description=[9],sample_quantity=[10],sample_rate=[11],sample_amount=[12])
@@ -84,7 +84,7 @@ class LayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'serial/numeric'):selection_from_wire(layout,wire)
 
     def test_description_candidates_follow_source_columns_not_vendor(self):
-        from app.services.invoice_layout_review import description_columns
+        from app.services.ocr.invoice_layout_review import description_columns
         rows=[{'cells':[{'column':4,'text':'1'},{'column':2,'text':'Steel bolts'},{'column':0,'text':'12 No'},{'column':3,'text':'10.00'},{'column':1,'text':'120.00'}]}]
         self.assertEqual(description_columns(rows),[2])
         rows[0]['cells'][1]['text']='Copper wire'
@@ -97,7 +97,7 @@ class LayoutTests(unittest.TestCase):
         self.assertFalse(raw['posting_allowed'])
 
     def test_amount_reference_rejects_labels_and_percentages(self):
-        from app.services.invoice_layout_review import amount_reference_ids,source_and_rows
+        from app.services.ocr.invoice_layout_review import amount_reference_ids,source_and_rows
         layout,selection,_=fixture();source,_=source_and_rows(layout)
         self.assertIn(12,amount_reference_ids(source));self.assertNotIn(8,amount_reference_ids(source))
         selection['header']['subtotal']=[8]
@@ -175,12 +175,12 @@ class LayoutTests(unittest.TestCase):
 
 class FallbackTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_durable_scope_never_calls_reader_or_model(self):
-        from app.services.invoice_layout_review import extract_layout_review
-        from app.services.invoice_ai_budget import scope
+        from app.services.ocr.invoice_layout_review import extract_layout_review
+        from app.services.ocr.invoice_ai_budget import scope
         from fastapi import HTTPException
         token=scope.set(None)
         try:
-            with patch('app.services.invoice_layout_review.httpx.AsyncClient') as reader,patch('app.ai.provider._post_json') as model:
+            with patch('app.services.ocr.invoice_layout_review.httpx.AsyncClient') as reader,patch('app.ai.provider._post_json') as model:
                 with self.assertRaises(HTTPException) as caught:await extract_layout_review(b'image')
                 self.assertEqual(caught.exception.status_code,409)
                 reader.assert_not_called();model.assert_not_called()
@@ -188,7 +188,7 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_existing_generic_groq_key_used_once(self):
         from types import SimpleNamespace
-        from app.services.invoice_layout_review import interpret_layout
+        from app.services.ocr.invoice_layout_review import interpret_layout
         layout,selection,_=fixture()
         with patch('app.ai.groq_gateway.enabled',return_value=True), \
              patch('app.core.config.get_settings',return_value=SimpleNamespace(ai_api_key='existing-test-key',groq_api_key='')), \
@@ -201,12 +201,12 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result['posting_allowed'])
 
     async def test_candidate_does_not_stack_old_model(self):
-        from app.services.local_invoice_ocr import extract_local_photo
+        from app.services.ocr.local_invoice_ocr import extract_local_photo
         with patch.dict('os.environ',{'PHILIXA_LAYOUT_REVIEW_ENABLED':'1','PHILIXA_OCR_SEMANTIC_REVIEW_ENABLED':'1'}), \
-             patch('app.services.local_invoice_ocr._local_process',new_callable=AsyncMock,return_value={'tokens':[],'width':1,'height':1}), \
-             patch('app.services.local_invoice_ocr.parse_tokens',side_effect=ValueError()), \
-             patch('app.services.invoice_layout_review.extract_layout_review',new_callable=AsyncMock,return_value={'review':True}) as new, \
-             patch('app.services.ocr_semantic_invoice.extract_review',new_callable=AsyncMock) as old:
+             patch('app.services.ocr.local_invoice_ocr._local_process',new_callable=AsyncMock,return_value={'tokens':[],'width':1,'height':1}), \
+             patch('app.services.ocr.local_invoice_ocr.parse_tokens',side_effect=ValueError()), \
+             patch('app.services.ocr.invoice_layout_review.extract_layout_review',new_callable=AsyncMock,return_value={'review':True}) as new, \
+             patch('app.services.ocr.ocr_semantic_invoice.extract_review',new_callable=AsyncMock) as old:
             self.assertEqual(await extract_local_photo(b'x'),{'review':True})
             new.assert_awaited_once();old.assert_not_awaited()
 

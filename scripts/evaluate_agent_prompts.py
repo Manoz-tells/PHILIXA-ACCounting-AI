@@ -9,11 +9,11 @@ from datetime import datetime,timezone
 from decimal import Decimal,InvalidOperation
 from pathlib import Path
 from types import SimpleNamespace
-from app.services.task_agent_model import choose,request_payload
-from app.services.task_agent_prompts import metadata
-from app.services.task_agent_tools import registry
-from app.services.task_agent_runtime import available_tools,Decision
-from app.services.purchase_message import MessageFields,grounded
+from app.services.agent.task_agent_model import choose,request_payload
+from app.ai.prompts_task_agent import metadata
+from app.services.agent.task_agent_tools import registry
+from app.services.agent.task_agent_runtime import available_tools,Decision
+from app.services.purchase.purchase_message import MessageFields,grounded
 from app.ai.groq_gateway import estimate,QuotaDeferred
 
 FIXTURES=Path('scripts/fixtures/agent_prompts/heldout.json')

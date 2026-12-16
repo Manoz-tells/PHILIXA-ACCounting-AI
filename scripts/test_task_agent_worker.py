@@ -9,9 +9,9 @@ from sqlalchemy import delete, select
 from app.database.session import AsyncSessionLocal
 from app.models.agent_task import AgentTask, AgentRun, AgentExecution
 from app.models.purchase_agent import PurchaseGraphCheckpoint, PurchaseGraphWrite
-from app.services.task_agent_runtime import Tool, ToolResult, Decision
+from app.services.agent.task_agent_runtime import Tool, ToolResult, Decision
 from pydantic import BaseModel, ConfigDict
-from app.services.task_agent_service import now
+from app.services.agent.task_agent_service import now
 from app.jobs.task_agent_jobs import execute_agent_task
 
 
@@ -32,10 +32,10 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         redis=SimpleNamespace(enqueue_job=AsyncMock())
         try:
             with patch('app.jobs.task_agent_jobs.principal_for',new=AsyncMock(return_value=principal)), \
-                 patch('app.services.purchase_situation.state',new=AsyncMock(side_effect=[
+                 patch('app.services.purchase.purchase_situation.state',new=AsyncMock(side_effect=[
                      {'response':'Pending','purchase_context':{'native_history_status':'processing'}},
                      {'response':'Supplier aur rate suggestion ready.','purchase_context':{'native_history_status':'ready'}}])), \
-                 patch('app.services.task_agent_model.choose',new=AsyncMock(side_effect=AssertionError('No model'))) as choose:
+                 patch('app.services.agent.task_agent_model.choose',new=AsyncMock(side_effect=AssertionError('No model'))) as choose:
                 await execute_agent_task({'redis':redis},ident,0)
                 redis.enqueue_job.assert_awaited_once()
                 async with AsyncSessionLocal() as db:
@@ -68,8 +68,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             await db.commit()
         try:
             with patch('app.jobs.task_agent_jobs.principal_for',new=AsyncMock(return_value=principal)), \
-                 patch('app.services.purchase_situation.state',new=AsyncMock(return_value={'response':'Rate batayein.'})) as proposal, \
-                 patch('app.services.task_agent_model.choose',new=AsyncMock(side_effect=AssertionError('No model allowed'))) as choose:
+                 patch('app.services.purchase.purchase_situation.state',new=AsyncMock(return_value={'response':'Rate batayein.'})) as proposal, \
+                 patch('app.services.agent.task_agent_model.choose',new=AsyncMock(side_effect=AssertionError('No model allowed'))) as choose:
                 await execute_agent_task({},ident,0)
                 choose.assert_not_awaited()
                 proposal.assert_awaited_once()
@@ -103,8 +103,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ,{'PHILIXA_TASK_AGENT_ENABLED':'1','PHILIXA_TASK_AGENT_DAILY_USD':'10'}), \
                  patch('app.jobs.task_agent_jobs.billing_limits',return_value=('paid',__import__('decimal').Decimal('1'),__import__('decimal').Decimal('0'))), \
                  patch('app.jobs.task_agent_jobs.principal_for',new=AsyncMock(return_value=principal)), \
-                 patch('app.services.task_agent_tools.registry',return_value=[Tool('context','Read',Empty,'read',AsyncMock(),execute)]), \
-                 patch('app.services.task_agent_model.choose',new=choose):
+                 patch('app.services.agent.task_agent_tools.registry',return_value=[Tool('context','Read',Empty,'read',AsyncMock(),execute)]), \
+                 patch('app.services.agent.task_agent_model.choose',new=choose):
                 await execute_agent_task({},ident)
             async with AsyncSessionLocal() as db:
                 row=await db.get(AgentTask,ident)

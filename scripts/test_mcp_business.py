@@ -3,10 +3,10 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException
-from app.services import business_command_service as commands
-from app.services import portfolio_copilot_service as graph
-from app.services import tally_mcp_service as reports
-from app.services import tally_sync as sync
+from app.services.routing import business_command_service as commands
+from app.services.routing import portfolio_copilot_service as graph
+from app.services.tally import tally_mcp_service as reports
+from app.services.tally import tally_sync as sync
 from app.services.ask_client_service import AskClientService
 
 class Integration(unittest.IsolatedAsyncioTestCase):

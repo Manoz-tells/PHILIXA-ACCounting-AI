@@ -1,8 +1,8 @@
 """Stable synthetic master identities for invoice-protection tests."""
 import hashlib
 from app.models.tally import TallySnapshot
-from app.services.tally_sync_protocol import deserialize_catalog,serialize_catalog
-from app.services.tally_connector import tag,name,value
+from app.services.tally.tally_sync_protocol import deserialize_catalog,serialize_catalog
+from app.services.tally.tally_connector import tag,name,value
 
 async def master_ids(db,company_id):
     snapshot=await db.get(TallySnapshot,company_id)

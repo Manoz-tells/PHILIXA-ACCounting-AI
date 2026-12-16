@@ -1,15 +1,13 @@
 """Routing contracts/security; no paid/provider/native Tally calls."""
 import unittest
-from app.services.intent_router import RouteDecision,fast_route,validate_evidence,first_step
-from app.services.intent_router_model import payload
+from app.services.routing.intent_router import RouteDecision,fast_route,validate_evidence,first_step
+from app.services.routing.intent_router_model import payload
 
 
 class Contracts(unittest.TestCase):
-    def test_help_and_stock_are_not_posting(self):
-        for message in ('whatyou can do for me','tu maire liye kiya kr sakta hai','आप क्या कर सकते हैं'):
-            self.assertIsNone(fast_route(message,{}))
-        decision=fast_route('stock kitna hai',{'task_id':'a'*32})
-        self.assertEqual((decision.handler,decision.relation),('domain_read','switch_topic'))
+    def test_help_and_stock_defer_to_semantic_classifier(self):
+        for message in ('whatyou can do for me','tu maire liye kiya kr sakta hai','आप क्या कर सकते हैं','stock kitna hai'):
+            self.assertIsNone(fast_route(message,{'task_id':'a'*32}))
 
     def test_document_target_must_be_an_authorized_candidate(self):
         context={'attachment_index':[{'drafts':[{'id':'a'*32}]}]}
@@ -19,7 +17,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(validate_evidence(decision.model_copy(update={'target_draft_id':'a'*32}),'second bill',context).target_draft_id,'a'*32)
 
     def test_independent_intent_compiles_relation_without_binding_task(self):
-        from app.services.intent_router_model import WireRoute,resolve
+        from app.services.routing.intent_router_model import WireRoute,resolve
         context={'task_id':'a'*32,'can_continue':True}
         help_route=resolve(WireRoute(intent='help',context_relation='switch_topic',conversational_reply='I can explain my capabilities.'),context)
         self.assertIsNone(help_route.target_task_id)
@@ -81,7 +79,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(validate_evidence(explicit,'Show purchase report',{}).report,'get_purchase_register')
 
     def test_informal_hinglish_and_typo_bill_processing_with_attached_bill(self):
-        from app.services.intent_router_model import WireRoute,resolve
+        from app.services.routing.intent_router_model import WireRoute,resolve
         context={'task_id':'a'*32,'draft_id':'b'*32,'can_continue':True,'focused':True,
                  'attachment_index':[{'drafts':[{'id':'b'*32,'revision':0}]}]}
         phrases=[

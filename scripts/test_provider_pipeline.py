@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 import httpx
-from app.services import ai_engine_manager as engine
+from app.ai import engine_manager as engine
 
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
@@ -71,7 +71,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         close.assert_awaited_once();dispose.assert_awaited_once()
 
     async def test_supplier_subject_and_requested_data_are_separate(self):
-        from app.services.intent_router_model import WireRoute,resolve,routing_schema
+        from app.services.routing.intent_router_model import WireRoute,resolve,routing_schema
         values=routing_schema()['properties']['intent']['enum']
         self.assertIn('supplier_query',values)
         self.assertNotIn('supplier_read',values);self.assertNotIn('purchase_history_read',values)
@@ -84,7 +84,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):resolve(WireRoute(intent='supplier_query',party_name='Vendor'),{})
 
     async def test_related_reads_do_not_inherit_task_execution_authority(self):
-        from app.services.intent_router_model import WireRoute,resolve
+        from app.services.routing.intent_router_model import WireRoute,resolve
         context={'task_id':'a'*32,'draft_id':'b'*32,'can_continue':False,
             'attachment_index':[{'drafts':[{'id':'b'*32}]}]}
         variants=[{'intent':'purchase_history_read','party_name':'Sharma Traders'},
@@ -104,7 +104,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             resolve(WireRoute(intent='compound',context_relation='continue_current'),context)
 
     async def test_gemini_wire_schema_keeps_shape_and_server_keeps_limits(self):
-        from app.services.intent_router_model import WireRoute,routing_schema
+        from app.services.routing.intent_router_model import WireRoute,routing_schema
         schema=engine.gemini_wire_schema(routing_schema())
         encoded=json.dumps(schema)
         self.assertNotIn('$ref',encoded);self.assertNotIn('maxItems',encoded)
@@ -116,20 +116,20 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             WireRoute(intent='purchase',explicit_fields=[{'path':'party_name','value':'X','quote':'X'}]*101)
 
     async def test_supplier_word_does_not_force_a_list(self):
-        from app.services.intent_router import fast_route
+        from app.services.routing.intent_router import fast_route
         for message in ['Supplier se Cement purchase karna hai','Which items did we buy from this vendor?','Supplier se maal kharida hai']:
             self.assertIsNone(fast_route(message,{}))
 
     async def test_planner_uses_task_provider_not_changed_ui_default(self):
-        from app.services import task_agent_model as planner
+        from app.services.agent import task_agent_model as planner
         wire={'kind':'needs_input','tool':None,'arguments_json':'{}','summary':'internal','user_response':'Supplier batayein.'}
         with patch.object(engine,'get_active_engine',AsyncMock(return_value='groq')),patch.object(engine,'call_gemini_json',AsyncMock(return_value=(json.dumps(wire),{'provider':'gemini'}))) as gemini,patch.object(planner,'_post_json',side_effect=AssertionError('No Groq call')):
             _,usage=await planner.choose({'provider':'gemini','messages':['new purchase']},[])
         gemini.assert_awaited_once();self.assertEqual(usage['provider'],'gemini')
 
     async def test_supplier_history_is_read_only_not_purchase_task(self):
-        from app.services.intent_router_model import WireRoute, resolve
-        from app.services.intent_router import validate_evidence
+        from app.services.routing.intent_router_model import WireRoute, resolve
+        from app.services.routing.intent_router import validate_evidence
         for message in ['Sharma Traders se kya khareeda hai','What have we bought from Sharma Traders?', 'शर्मा से क्या खरीदा था?']:
             supplier='शर्मा' if message.startswith('शर्मा') else 'Sharma Traders'
             decision=resolve(WireRoute(intent='purchase_history_read',party_name=supplier),{})

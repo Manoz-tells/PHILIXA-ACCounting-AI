@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock,patch
 from xml.etree.ElementTree import fromstring
-from app.services import purchase_native_context as native
+from app.services.purchase import purchase_native_context as native
 
 class Discovery(unittest.IsolatedAsyncioTestCase):
     def ready(self,rate=None):

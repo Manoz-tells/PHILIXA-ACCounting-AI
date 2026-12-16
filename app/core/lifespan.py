@@ -63,7 +63,7 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     # 6. Preload Whisper + PyAnnote (TranscriptionService) in background.
     if settings.transcription_mode == "local":
         def _preload_transcription():
-            from app.services.transcription_service import transcription_service  # noqa: F401
+            from app.services.voice.transcription_service import transcription_service  # noqa: F401
             logger.info("TranscriptionService (Whisper + PyAnnote) preloaded into RAM.")
         asyncio.create_task(asyncio.to_thread(_preload_transcription))
         logger.info("Triggered TranscriptionService preload in background.")

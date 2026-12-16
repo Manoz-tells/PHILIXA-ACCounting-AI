@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime,timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock,patch
-from app.services.purchase_native_context import enqueue
+from app.services.purchase.purchase_native_context import enqueue
 
 
 class HistoryQueue(unittest.IsolatedAsyncioTestCase):

@@ -1,7 +1,7 @@
 import unittest
 from xml.etree.ElementTree import Element, SubElement
-from app.services.tally_supplier_codec import supplier_rows
-from app.services.tally_sync_protocol import serialize_catalog, deserialize_catalog
+from app.services.tally.tally_supplier_codec import supplier_rows
+from app.services.tally.tally_sync_protocol import serialize_catalog, deserialize_catalog
 
 
 def row(tag, title, parent):
@@ -25,7 +25,7 @@ class Classification(unittest.TestCase):
         del data['groups'];self.assertEqual(deserialize_catalog(data)['groups'],[])
 
     def test_malformed_group_snapshot_rejected(self):
-        from app.services.tally_connector import TallyError
+        from app.services.tally.tally_connector import TallyError
         catalog={'non_gst':True,'cost_centres_enabled':False,'items':[],'units':[],'godowns':[],'ledgers':[], 'groups':['<LEDGER NAME="Fake"/>']}
         with self.assertRaises(TallyError):deserialize_catalog(catalog)
 

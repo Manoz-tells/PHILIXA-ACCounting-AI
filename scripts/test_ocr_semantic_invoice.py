@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
-from app.services.ocr_semantic_invoice import Header, Line, Interpretation, interpret, request_payload, parse_output
+from app.services.ocr.ocr_semantic_invoice import Header, Line, Interpretation, interpret, request_payload, parse_output
 
 
 def fixture():
@@ -94,7 +94,7 @@ class SemanticInvoice(unittest.TestCase):
 
 class AdapterTransport(unittest.IsolatedAsyncioTestCase):
     async def run_adapter(self,message,finish='stop'):
-        from app.services.ocr_semantic_invoice import extract_review
+        from app.services.ocr.ocr_semantic_invoice import extract_review
         s,w=fixture()
         with patch('app.ai.groq_gateway.enabled',return_value=True), \
              patch('app.core.config.get_settings',return_value=SimpleNamespace(groq_api_key='test-key',ai_api_key='')), \
@@ -117,7 +117,7 @@ class AdapterTransport(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):await self.run_adapter({'refusal':'refused','content':None})
 
     async def test_quota_gateway_required_before_transport(self):
-        from app.services.ocr_semantic_invoice import extract_review
+        from app.services.ocr.ocr_semantic_invoice import extract_review
         s,_=fixture()
         with patch('app.ai.groq_gateway.enabled',return_value=False),patch('app.ai.provider._post_json') as call:
             with self.assertRaises(ValueError):await extract_review(s)
@@ -126,33 +126,33 @@ class AdapterTransport(unittest.IsolatedAsyncioTestCase):
 
 class UploadSemanticFallback(unittest.IsolatedAsyncioTestCase):
     async def test_supported_layout_uses_no_model(self):
-        from app.services.local_invoice_ocr import extract_local_photo
+        from app.services.ocr.local_invoice_ocr import extract_local_photo
         from unittest.mock import AsyncMock
         source,_=fixture()
         with patch.dict('os.environ',{'PHILIXA_OCR_SEMANTIC_REVIEW_ENABLED':'1'}), \
-             patch('app.services.local_invoice_ocr._local_process',new_callable=AsyncMock,return_value=source) as ocr, \
-             patch('app.services.local_invoice_ocr.parse_tokens',return_value={'lines':['legacy']}), \
-             patch('app.services.ocr_semantic_invoice.extract_review',new_callable=AsyncMock) as model:
+             patch('app.services.ocr.local_invoice_ocr._local_process',new_callable=AsyncMock,return_value=source) as ocr, \
+             patch('app.services.ocr.local_invoice_ocr.parse_tokens',return_value={'lines':['legacy']}), \
+             patch('app.services.ocr.ocr_semantic_invoice.extract_review',new_callable=AsyncMock) as model:
             self.assertEqual((await extract_local_photo(b'image'))['lines'],['legacy'])
             ocr.assert_awaited_once_with(b'image',tokens_only=True)
             model.assert_not_awaited()
 
     async def test_unresolved_model_layout_does_not_create_result(self):
-        from app.services.local_invoice_ocr import extract_local_photo
+        from app.services.ocr.local_invoice_ocr import extract_local_photo
         from unittest.mock import AsyncMock
         from fastapi import HTTPException
         source,_=fixture()
         with patch.dict('os.environ',{'PHILIXA_OCR_SEMANTIC_REVIEW_ENABLED':'1'}), \
-             patch('app.services.local_invoice_ocr._local_process',new_callable=AsyncMock,return_value=source) as ocr, \
-             patch('app.services.local_invoice_ocr.parse_tokens',side_effect=ValueError('unsupported')), \
-             patch('app.services.ocr_semantic_invoice.extract_review',new_callable=AsyncMock,side_effect=ValueError('Invoice columns unresolved')) as model:
+             patch('app.services.ocr.local_invoice_ocr._local_process',new_callable=AsyncMock,return_value=source) as ocr, \
+             patch('app.services.ocr.local_invoice_ocr.parse_tokens',side_effect=ValueError('unsupported')), \
+             patch('app.services.ocr.ocr_semantic_invoice.extract_review',new_callable=AsyncMock,side_effect=ValueError('Invoice columns unresolved')) as model:
             with self.assertRaises(HTTPException) as error:await extract_local_photo(b'image')
             self.assertEqual(error.exception.status_code,422)
             ocr.assert_awaited_once();model.assert_awaited_once()
 
     def test_empty_column_map_rejected(self):
         import json
-        from app.services.ocr_semantic_invoice import FlatLayoutSelection
+        from app.services.ocr.ocr_semantic_invoice import FlatLayoutSelection
         source,_=fixture()
         wire={k:[] for k in FlatLayoutSelection.model_fields}
         wire.update(document_kind='invoice',single_invoice=True,amount_basis='unknown')

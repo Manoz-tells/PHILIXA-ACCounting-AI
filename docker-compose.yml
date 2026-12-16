@@ -62,6 +62,7 @@ services:
       - PYTHONUTF8=1
       - WATCHFILES_FORCE_POLLING=true
       - PHILIXA_PURCHASE_REPORT_ENABLED=1
+      - PHILIXA_MCP_READ_ENABLED=1
     depends_on:
       db:
         condition: service_healthy

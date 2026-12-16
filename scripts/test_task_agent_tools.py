@@ -3,12 +3,12 @@ import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from app.services import task_agent_tools as tools
-from app.services import task_agent_service as service
+from app.services.agent import task_agent_tools as tools
+from app.services.agent import task_agent_service as service
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
     def test_literal_no_discount_is_zero_but_never_zero_tax_or_rate(self):
-        from app.services.purchase_message import grounded,MessageFields
+        from app.services.purchase.purchase_message import grounded,MessageFields
         for field in ('invoice_discount','lines.0.discount_amount','lines.0.discount_percent'):
             result=grounded('No discount',MessageFields(updates=[{'path':field,'value':'0','quote':'No discount'}],unsupported_reason=None))
             self.assertEqual(result[0]['value'],'0')
@@ -33,7 +33,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.view(row)['response'],'Quota busy; task saved')
 
     async def test_supplier_history_discovery_runs_before_identity_question(self):
-        from app.services import purchase_agent as agent
+        from app.services.purchase import purchase_agent as agent
         with patch.object(agent.native,'conversation_history',AsyncMock(return_value={'supplier_suggestion':{'supplier':'Sharma'}})) as discovery, \
              patch.object(agent.native,'context',AsyncMock()) as direct:
             result=await agent.identity_history(None,None,None,{},[{'field':'party_name'}])
@@ -77,13 +77,13 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         principal=SimpleNamespace(user_id='test-user')
         async def save(*args):
             row.content=args[-1].content.model_dump(mode='json');row.revision+=1
-        from app.services.tally_connector import TallyError
+        from app.services.tally.tally_connector import TallyError
         with patch.object(tools.drafts,'scoped_draft',AsyncMock(return_value=row)), \
              patch.object(tools.drafts,'company_for',AsyncMock(return_value=SimpleNamespace())), \
              patch.object(tools.drafts,'save_draft',side_effect=save), \
              patch.object(tools.drafts,'record_event') as event, \
-             patch('app.services.purchase_memory_service.catalog_for',AsyncMock(side_effect=TallyError('offline'))), \
-             patch('app.services.purchase_agent.state',AsyncMock(return_value={'proposal':{'revision':2}})):
+             patch('app.services.purchase.purchase_memory_service.catalog_for',AsyncMock(side_effect=TallyError('offline'))), \
+             patch('app.services.purchase.purchase_agent.state',AsyncMock(return_value={'proposal':{'revision':2}})):
             registry=tools.registry(db,principal,'a'*32,{'task_id':'task','messages':['Rate: 100.']})
             tool=next(t for t in registry if t.name=='apply_user_message')
             await tool.execute({'draft_id':row.id,'revision':0,'message_index':0,

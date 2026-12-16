@@ -3,7 +3,7 @@ import asyncio,secrets,unittest
 from arq.connections import create_pool,RedisSettings
 from arq.constants import job_key_prefix
 from app.core.config import get_settings
-from app.services.task_agent_service import wake_job_id
+from app.services.agent.task_agent_service import wake_job_id
 
 class WakeDedup(unittest.IsolatedAsyncioTestCase):
     async def test_parallel_wakes_one_job_per_revision(self):

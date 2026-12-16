@@ -3,9 +3,9 @@ import argparse,hashlib,json,re
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-SOURCES=('app/services/business_router.py','app/services/intent_router.py','app/services/intent_router_model.py',
-         'app/services/business_command_service.py','app/api/v1/routes_business.py','app/web/business-chat.js',
-         'app/services/task_agent_runtime.py','app/services/task_agent_model.py')
+SOURCES=('app/services/routing/business_router.py','app/services/routing/intent_router.py','app/services/routing/intent_router_model.py',
+         'app/services/routing/business_command_service.py','app/api/v1/routes_business.py','app/web/business-chat.js',
+         'app/services/agent/task_agent_runtime.py','app/services/agent/task_agent_model.py')
 
 def implementation_hash():
     digest=hashlib.sha256()

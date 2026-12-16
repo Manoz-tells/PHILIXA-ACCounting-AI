@@ -6,10 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from xml.etree.ElementTree import fromstring
 from fastapi import HTTPException
-from app.services import supplier_purchase_read as service
-from app.services.purchase_identity import master_identity, master_fingerprint
-from app.services.tally_sync_protocol import serialize_catalog
-from app.services.tally_purchase_history import digest_query
+from app.services.tally import supplier_purchase_read as service
+from app.services.purchase.purchase_identity import master_identity, master_fingerprint
+from app.services.tally.tally_sync_protocol import serialize_catalog
+from app.services.tally.tally_purchase_history import digest_query
 
 
 class ReadTests(unittest.IsolatedAsyncioTestCase):
@@ -77,7 +77,7 @@ class ReadTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException):await self.read()
 
     async def test_provider_is_not_required_for_native_history(self):
-        with patch('app.services.ai_engine_manager.call_gemini_json',AsyncMock(side_effect=AssertionError('No model'))):
+        with patch('app.ai.engine_manager.call_gemini_json',AsyncMock(side_effect=AssertionError('No model'))):
             self.assertTrue((await self.read())['history_complete'])
 
     async def test_window_larger_than_supported_is_actionable(self):

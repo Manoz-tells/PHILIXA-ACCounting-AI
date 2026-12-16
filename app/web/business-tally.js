@@ -342,6 +342,35 @@
       entry.addEventListener('submit',event=>{event.preventDefault();const args=Object.fromEntries([...new FormData(entry)].filter(([,v])=>v!==''));
         submit(spec.label,false,{intent:'mcp_read',fields:{...spec.fields,mcp_arguments:args}});});tools.append(entry);
     }
+    if(data.analytics_report){
+      const report=data.analytics_report, panel=document.createElement('div');panel.className='business-report';
+      const syncedLabel=report.synced_at?new Date(report.synced_at).toLocaleString():'synced';
+      const alterLabel=report.alter_id!=null?` · AlterID #${report.alter_id}`:'';
+      const info=document.createElement('p');info.textContent=`${report.company} · Warehouse (${syncedLabel}${alterLabel}) · ${report.total_rows} rows`;panel.append(info);
+      const title=document.createElement('p');title.textContent=report.title;panel.append(title);
+      if(report.period){const range=document.createElement('p');range.textContent='Date range: '+report.period;panel.append(range);}
+      if((report.rows||[]).length>=4){
+        const search=document.createElement('input');search.type='search';search.placeholder='Search this report';search.setAttribute('aria-label','Search analytics report');panel.append(search);
+        var searchInput=search;
+      }
+      const wrap=document.createElement('div');wrap.style.overflowX='auto';wrap.style.maxHeight='400px';wrap.style.maxWidth='100%';
+      const table=document.createElement('table');const head=document.createElement('thead');const tr=document.createElement('tr');
+      (report.columns||[]).forEach(c=>{const th=document.createElement('th');th.textContent=c;th.scope='col';th.style.whiteSpace='nowrap';tr.append(th);});head.append(tr);table.append(head);
+      const body=document.createElement('tbody');table.append(body);wrap.append(table);panel.append(wrap);
+      const count=document.createElement('p');panel.append(count);
+      const draw=()=>{const q=searchInput?searchInput.value.toLocaleLowerCase():'';const matches=(report.rows||[]).filter(row=>!q||row.some(v=>String(v).toLocaleLowerCase().includes(q)));body.replaceChildren();
+        matches.slice(0,200).forEach(row=>{const tr=document.createElement('tr');row.forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.append(td);});body.append(tr);});
+        count.textContent=matches.length?`Showing ${Math.min(matches.length,200)} of ${matches.length} rows.`:'No matching rows.';};
+      if(searchInput)searchInput.addEventListener('input',draw);
+      draw();
+      if(report.note){const note=document.createElement('p');note.textContent=report.note;panel.append(note);}
+      toolButton(panel,'Download CSV',()=>{
+        const metadata=[['Report',report.title],['Company',report.company],['Period',report.period||'All available'],['Synced',report.synced_at||''],['AlterID',report.alter_id??'']];
+        if(report.note)metadata.push(['Note',report.note]);
+        const csv=[...metadata,[],report.columns||[],...(report.rows||[])].map(row=>row.map(v=>'"'+String(v).replace(/^[=+@\-]/,"'$&").replaceAll('"','""')+'"').join(',')).join('\r\n');
+        const url=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=(report.title||'analytics').replace(/[^a-z0-9]+/gi,'-')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      });tools.append(panel);
+    }
     if(data.mcp_report){
       const report=data.mcp_report, panel=document.createElement('div');panel.className='business-report';
       const info=document.createElement('p');info.textContent=`${report.company} · Live read ${new Date(report.read_at).toLocaleString()} · ${report.total_rows} rows`;panel.append(info);

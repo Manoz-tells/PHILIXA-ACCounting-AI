@@ -3,10 +3,11 @@ import unittest
 import uuid
 from unittest.mock import AsyncMock,patch
 from app.api.v1.routes_tally import ConnectionRequest
-from app.services import tally_sync as sync,purchase_automation_service as automation
-from app.services.tally_sync_protocol import validate_purchase
-from app.services.tally_gst_purchase import compile_purchase
-from app.services.tally_connector import TallyError
+from app.services.tally import tally_sync as sync
+from app.services.purchase import purchase_automation_service as automation
+from app.services.tally.tally_sync_protocol import validate_purchase
+from app.services.tally.tally_gst_purchase import compile_purchase
+from app.services.tally.tally_connector import TallyError
 from scripts import test_tally_sync as fixtures
 
 

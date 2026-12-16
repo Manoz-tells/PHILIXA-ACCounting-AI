@@ -26,8 +26,9 @@ from app.database.session import AsyncSessionLocal
 from app.models.bill_document import BillDocument
 from app.models.purchase_draft import PurchaseDraft, PurchaseDraftEvent
 from app.models.tally import TallyAction
-from app.services import bill_document_service as docs, document_storage as storage, purchase_draft_service as drafts
-from app.services import invoice_extraction as extractor
+from app.services.purchase import bill_document_service as docs, purchase_draft_service as drafts
+from app.services.ocr import document_storage as storage
+from app.services.ocr import invoice_extraction as extractor
 from app.jobs import document_jobs as jobs
 from app.api.v1 import routes_bill_documents as routes
 import scripts.test_tally_sync as fixtures
@@ -82,7 +83,7 @@ class InvoiceExtractionTests(unittest.IsolatedAsyncioTestCase):
         self.local_mode=patch.dict("os.environ",{"PHILIXA_LOCAL_OCR_ENABLED":"0"});self.local_mode.start()
         self.enqueue = patch.object(docs, 'enqueue', AsyncMock())
         self.enqueue.start()
-        from app.services import invoice_extraction_jobs as extraction_jobs
+        from app.services.ocr import invoice_extraction_jobs as extraction_jobs
         self.extraction_enqueue=patch.object(extraction_jobs,'enqueue',AsyncMock());self.extraction_enqueue.start()
         self.settings=patch.object(extractor,'get_settings',return_value=type('S',(),{'gemini_api_key':'','ai_api_key':''})());self.settings.start()
         self.batch = await docs.create_batch(self.db, self.principal, docs.BatchCreate(company_id=self.company.id))
@@ -451,7 +452,7 @@ class InvoiceExtractionTests(unittest.IsolatedAsyncioTestCase):
         async def parse(data,mode='inspect',page=None):
             return json.dumps({'_page_count':20,'_source_text':'invoice','lines':[]}).encode() if mode=='extract' else b'\x89PNG'+bytes([page])
         settings=type('S',(),{'gemini_api_key':'fake','ai_api_key':'','ai_review_model':'gemini-2.5-flash','ai_timeout_seconds':20})()
-        with patch('app.services.invoice_ai_budget.limits',return_value=(Decimal('1'),Decimal('.01'))),patch.object(extractor,'get_settings',return_value=settings),patch.object(docs,'parse',side_effect=parse),patch.object(extractor,'call_gemini_multimodal_extraction',AsyncMock(return_value={'lines':[]})) as call:
+        with patch('app.services.ocr.invoice_ai_budget.limits',return_value=(Decimal('1'),Decimal('.01'))),patch.object(extractor,'get_settings',return_value=settings),patch.object(docs,'parse',side_effect=parse),patch.object(extractor,'call_gemini_multimodal_extraction',AsyncMock(return_value={'lines':[]})) as call:
             await extractor.extract_invoice_data(b'pdf','application/pdf')
             self.assertEqual(len(call.call_args.args[0]),20)
             self.assertEqual(call.call_args.args[0][-1],b'\x89PNG'+bytes([20]))
@@ -477,7 +478,7 @@ class InvoiceExtractionTests(unittest.IsolatedAsyncioTestCase):
             await drafts.preview_draft(self.db,self.principal,first['draft']['id'],drafts.DraftPreview(revision=0))
 
     async def test_queue_survives_reload_duplicate_requests_and_cancelled_worker(self):
-        from app.services import invoice_extraction_jobs as queue
+        from app.services.ocr import invoice_extraction_jobs as queue
         docid=await self.upload_and_ready(synthetic_invoice_pdf())
         results=await asyncio.gather(*[self.request_fresh(docid) for _ in range(2)])
         self.assertTrue(all(r['status']=='queued' for r in results))
@@ -502,7 +503,7 @@ class InvoiceExtractionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repeated['drafts'][0]['id'],listing['drafts'][0]['id'])
 
     async def request_fresh(self,docid):
-        from app.services.invoice_extraction_jobs import request_extraction
+        from app.services.ocr.invoice_extraction_jobs import request_extraction
         async with AsyncSessionLocal() as fresh:return await request_extraction(fresh,self.principal,docid)
 
     async def test_photo_failure_is_visible_retryable_and_never_creates_action(self):
@@ -523,7 +524,7 @@ class InvoiceExtractionTests(unittest.IsolatedAsyncioTestCase):
     async def test_actual_arq_worker_processes_cached_synthetic_extraction(self):
         from arq.connections import create_pool,RedisSettings
         from app.core.config import get_settings
-        from app.services import invoice_extraction_jobs as queue
+        from app.services.ocr import invoice_extraction_jobs as queue
         docid=await self.upload_and_ready(synthetic_invoice_pdf())
         raw=extractor.extract_from_pdf_text_local(synthetic_invoice_pdf())
         async with AsyncSessionLocal() as fresh:

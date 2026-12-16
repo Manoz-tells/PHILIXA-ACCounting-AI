@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import AsyncMock,patch
 from fastapi import HTTPException
 from sqlalchemy import select,func
-from app.services import purchase_situation as intake,purchase_draft_service as drafts
+from app.services.purchase import purchase_situation as intake, purchase_draft_service as drafts
 from app.models.tally import TallyAction
 from scripts.test_goods_receipt import Receipts
 
@@ -41,7 +41,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
         await intake.capture(self.db,self.principal,row,'Maal aa gaya, bill baad mein. Received date: 02-10-2026. GST alag lagega.')
         before=await self.db.scalar(select(func.count()).select_from(TallyAction))
         base={'issues':[],'proposal':{'content':row.content},'response':'Invoice number chahiye.'}
-        with patch('app.services.purchase_agent.state',new=AsyncMock(return_value=base)):
+        with patch('app.services.purchase.purchase_agent.state',new=AsyncMock(return_value=base)):
             result=await intake.state(self.db,self.principal,row.id)
         self.assertTrue(result['receipt_ready'])
         self.assertEqual(result['goods_receipt']['received_on'],'2026-10-02')
@@ -55,7 +55,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
     async def test_pending_bill_without_received_goods_cannot_start_receipt(self):
         row=await self.row()
         await intake.capture(self.db,self.principal,row,'Bill baad mein')
-        with patch('app.services.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'response':'pending'})):
+        with patch('app.services.purchase.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'response':'pending'})):
             result=await intake.state(self.db,self.principal,row.id)
         self.assertIn('Maal',result['response'])
         self.assertNotIn('goods_receipt',row.extraction_metadata)
@@ -63,7 +63,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
     async def test_inclusive_receipt_is_actionable_review_not_ready(self):
         row=await self.row()
         await intake.capture(self.db,self.principal,row,'Maal aa gaya, bill baad mein. Received date: 02-10-2026. GST included.')
-        with patch('app.services.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'response':'pending'})):
+        with patch('app.services.purchase.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'response':'pending'})):
             result=await intake.state(self.db,self.principal,row.id)
         self.assertFalse(result['receipt_ready'])
         self.assertIn('stock valuation',result['response'])
@@ -71,13 +71,13 @@ class Routing(unittest.IsolatedAsyncioTestCase):
 
     async def test_confirmed_rate_not_asked_again_when_bill_situation_unknown(self):
         row=await self.row()
-        with patch('app.services.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'response':'pending'})):
+        with patch('app.services.purchase.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'response':'pending'})):
             result=await intake.state(self.db,self.principal,row.id)
         self.assertNotIn('rate',result['response'].casefold())
         self.assertEqual(result['situation_choices'],['Bill mil gaya','Bill baad mein'])
 
     async def test_native_unit_spelling_resolves_without_user_roundtrip(self):
-        from app.services.purchase_conversation import prepare
+        from app.services.purchase.purchase_conversation import prepare
         row=await self.row()
         content=dict(row.content);content['lines']=[{**line,'unit':'bag'} for line in content['lines']]
         row.content=content;await self.db.commit()
@@ -95,7 +95,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
     async def test_not_received_blocks_stock_purchase_preview(self):
         row=await self.row()
         await intake.capture(self.db,self.principal,row,'Bill mil gaya. Maal abhi nahi aaya.')
-        with patch('app.services.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'proposal':{'can_prepare_preview':True}})):
+        with patch('app.services.purchase.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'proposal':{'can_prepare_preview':True}})):
             result=await intake.state(self.db,self.principal,row.id)
         self.assertFalse(result['proposal']['can_prepare_preview'])
         self.assertTrue(any(i['kind']=='blocked' for i in result['issues']))
@@ -103,7 +103,7 @@ class Routing(unittest.IsolatedAsyncioTestCase):
     async def test_gst_company_blocks_no_gst_charged_dead_end(self):
         row=await self.row()
         await intake.capture(self.db,self.principal,row,'Supplier ne GST charge nahi kiya. Maal aa gaya. Bill baad mein.')
-        with patch('app.services.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'proposal':{'can_prepare_preview':True,'company_gst_enabled':True}})):
+        with patch('app.services.purchase.purchase_agent.state',new=AsyncMock(return_value={'issues':[],'proposal':{'can_prepare_preview':True,'company_gst_enabled':True}})):
             result=await intake.state(self.db,self.principal,row.id)
         self.assertFalse(result['proposal']['can_prepare_preview'])
         self.assertTrue(any(i['kind']=='blocked' and 'GST' in i.get('message','') for i in result['issues']))

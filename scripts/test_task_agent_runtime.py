@@ -1,6 +1,6 @@
 """Controller invariants independent of model/network/database availability."""
 import unittest
-from app.services.task_agent_runtime import Tool, ToolResult, run, TransientReadError
+from app.services.agent.task_agent_runtime import Tool, ToolResult, run, TransientReadError
 from pydantic import BaseModel, ConfigDict
 
 class Empty(BaseModel):
@@ -209,7 +209,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['executions'][0]['status'],'interrupted_read')
 
     async def test_budget_failure_before_adapter_is_not_unknown_write(self):
-        from app.services.task_agent_runtime import ExecutionNotStarted
+        from app.services.agent.task_agent_runtime import ExecutionNotStarted
         async def execute(args):raise ExecutionNotStarted()
         async def choose(*args):return dict(kind='tool',tool='stock',arguments={},summary='prepare')
         with self.assertRaises(ExecutionNotStarted):

@@ -8,11 +8,12 @@ from app.models.chat_attachment import ChatBillMessage, ChatBillAttachment
 from app.models.agent_task import AgentTask
 from app.models.bill_document import BillDocument
 from app.models.purchase_draft import PurchaseDraft
-from app.services import chat_attachments as service, business_conversation_service as chats
-from app.services import purchase_draft_service as drafts
-from app.services.business_command_service import CommandRequest
-from app.services.chat_attachments import is_bill_entry_intent
-from app.services.task_agent_runtime import Tool, ToolResult, run, format_tally_blockers
+from app.services.purchase import chat_attachments as service
+from app.services.routing import business_conversation_service as chats
+from app.services.purchase import purchase_draft_service as drafts
+from app.services.routing.business_command_service import CommandRequest
+from app.services.purchase.chat_attachments import is_bill_entry_intent
+from app.services.agent.task_agent_runtime import Tool, ToolResult, run, format_tally_blockers
 from scripts.test_bill_documents import DocumentTests
 
 
@@ -257,7 +258,7 @@ class BillEntryIntakeTests(unittest.IsolatedAsyncioTestCase):
     def test_view_preserves_proposal_after_non_proposal_read_observation(self):
         from datetime import datetime, timezone
         from types import SimpleNamespace
-        from app.services.task_agent_service import view
+        from app.services.agent.task_agent_service import view
 
         stamp = datetime.now(timezone.utc)
         proposal_payload = {

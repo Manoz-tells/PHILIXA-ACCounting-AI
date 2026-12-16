@@ -1,7 +1,7 @@
 import unittest
 from datetime import date
 from types import SimpleNamespace
-from app.services.purchase_context import rate_evidence, pending_fields
+from app.services.purchase.purchase_context import rate_evidence, pending_fields
 
 
 class Evidence(unittest.TestCase):

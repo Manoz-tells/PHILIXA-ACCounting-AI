@@ -1,7 +1,7 @@
 """No domain tools execute. Offline coverage is NOT semantic model accuracy."""
 import argparse,asyncio,hashlib,json,secrets,time
 from pathlib import Path
-from app.services.intent_router import VERSION,fast_route,validate_evidence
+from app.services.routing.intent_router import VERSION,fast_route,validate_evidence
 
 DATA=Path(__file__).parent/'fixtures'/'intent_routing'/'golden-v4.json'
 
@@ -20,13 +20,13 @@ def score(case,decision):
 
 def fingerprint_for(dataset=DATA):
     import inspect
-    import app.services.intent_router_model as model
+    import app.services.routing.intent_router_model as model
     return hashlib.sha256(Path(dataset).read_bytes()+model.SYSTEM.encode()+VERSION.encode()
         +json.dumps(model.routing_schema(),sort_keys=True).encode()+inspect.getsource(model.resolve).encode()).hexdigest()
 
 
 async def main(args):
-    import app.services.intent_router_model as model
+    import app.services.routing.intent_router_model as model
     dataset=Path(args.dataset) if args.dataset else DATA
     fingerprint=fingerprint_for(dataset)
     output=Path('data')/('intent-router-'+dataset.stem+'-'+('live-'+args.split if args.live else 'offline')+'.json')
@@ -56,7 +56,7 @@ async def main(args):
     # intent-label accuracy separately; supplier reply/correction may overlap.
     for recorded in rows:
         if recorded.get('decision'):
-            from app.services.intent_router import RouteDecision
+            from app.services.routing.intent_router import RouteDecision
             recorded.update(score(cases[recorded['id']],RouteDecision.model_validate(recorded['decision'])))
     for case in json.loads(dataset.read_text(encoding='utf-8'))['cases']:
         if args.live and case['split']!=args.split:continue
@@ -70,8 +70,8 @@ async def main(args):
             if calls>=args.max_calls:break
             from app.database.session import AsyncSessionLocal
             from app.models.business_route import BusinessRoute
-            from app.services.business_router import reserve_model
-            from app.services.task_agent_service import now
+            from app.services.routing.business_router import reserve_model
+            from app.services.agent.task_agent_service import now
             ident=secrets.token_hex(16);stamp=now()
             async with AsyncSessionLocal() as db:
                 row=BusinessRoute(id=ident,organization_id='routing-synthetic-evaluation',user_id='synthetic',
@@ -87,7 +87,7 @@ async def main(args):
                         'path':'model',**score(case,decision),'usage':usage,'latency_ms':round((time.monotonic()-started)*1000)})
                 except Exception as exc:
                     from app.ai.groq_gateway import QuotaDeferred
-                    from app.services.intent_router_model import RoutingNotSent
+                    from app.services.routing.intent_router_model import RoutingNotSent
                     if (isinstance(exc,QuotaDeferred) and not exc.sent) or isinstance(exc,RoutingNotSent):
                         row.telemetry={**row.telemetry,'reserved_usd':'0','free_call':False,'model_attempts':0}
                         calls=max(0,calls-1)
@@ -122,7 +122,7 @@ async def main(args):
 
 async def run(args):
     if getattr(args,'provider',None):
-        from app.services.ai_engine_manager import provider_scope
+        from app.ai.engine_manager import provider_scope
         with provider_scope(args.provider):await main(args)
     else:await main(args)
 

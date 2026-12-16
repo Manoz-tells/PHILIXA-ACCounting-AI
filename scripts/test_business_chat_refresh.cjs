@@ -17,7 +17,7 @@ class Node {
   querySelector(s){return this.querySelectorAll(s)[0]||null;}
 }
 let scope={user_id:'u1',organization_id:'o1',session_id:'s1'};
-const requests=[];
+const requests=[];let putCount=0;
 let agentEnabled=false,routerEnabled=false;
 const agentRequests=[];
 let agentResult={task_id:'a'.repeat(32),task_revision:0,status:'needs_input',response:'Supplier aur date batayein.'};
@@ -56,6 +56,7 @@ function page(sessionStorage=legacyStorage){
           assert.equal(JSON.parse(options.body).revision,chat.revision);chat.deleted=false;chat.revision++;value={...chat};
         }else if(chat.deleted){return {ok:false,status:404,json:async()=>({detail:'Chat nahi mili'})};
         }else if(options.method==='PUT'){
+          putCount++;
           const body=JSON.parse(options.body);assert.equal(body.revision,chat.revision,'saves use current server revision');
           chat.messages=body.messages;chat.revision++;chat.session_id=scope.session_id;chat.title=body.messages.find(message=>message.role==='user')?.text||'New chat';value={...chat};
         }else{
@@ -74,18 +75,23 @@ function page(sessionStorage=legacyStorage){
 }
 async function flush(){for(let i=0;i<150;i++)await Promise.resolve();}
 (async()=>{
-  let p=page();await flush();p.get('businessInput').value='Purchase report dikhao';
+  let p=page();await flush();const putsBefore=putCount;p.get('businessInput').value='Purchase report dikhao';
   p.get('businessComposer').listeners.submit({preventDefault(){}});await flush();
   assert.equal(p.get('businessMessages').children.length,2);
+  assert.equal(putCount-putsBefore,1,'one chat turn persists user+assistant in a single PUT');
+  p.get('businessInput').value='Follow up question';
+  p.get('businessComposer').listeners.submit({preventDefault(){}});await flush();
+  assert.equal(p.get('businessMessages').children.length,4);
+  assert.equal(putCount-putsBefore,2,'second turn appends cleanly in a single PUT with zero revision 409s');
   p.events.pagehide();
   let reloaded=page();await flush();
-  assert.equal(reloaded.get('businessMessages').children.length,2,'refresh restores both messages');
+  assert.equal(reloaded.get('businessMessages').children.length,4,'refresh restores all messages');
   assert.equal(reloaded.get('businessMessages').children[0].querySelector('.business-message-text').textContent,'Purchase report dikhao');
   assert.ok(reloaded.get('businessMessages').children[1].querySelector('.business-tools').children[0].textContent.includes('5,950.00'),'report data restored');
-  assert.equal(requests.filter(x=>x.endsWith('/command')).length,1,'refresh must not replay a command');
+  assert.equal(requests.filter(x=>x.endsWith('/command')).length,2,'refresh must not replay commands');
   const emptyTabStorage={getItem:()=>null,setItem(){},removeItem(){}};
   const reopened=page(emptyTabStorage);await flush();
-  assert.equal(reopened.get('businessMessages').children.length,2,'new tab restores durable browser chat');
+  assert.equal(reopened.get('businessMessages').children.length,4,'new tab restores durable browser chat');
   const store=p.window.createBusinessChatStore(storage);store.scope(scope);
   store.write([{role:'assistant',text:'Pending',data:{tally_action:'token4',response:'Pending',sync_status:'queued'}}]);
   setServerMessages([{role:'assistant',text:'Pending',data:{tally_action:'token4',response:'Pending',sync_status:'queued'}}]);

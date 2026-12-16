@@ -13,30 +13,31 @@ from fastapi import HTTPException
 from sqlalchemy import delete,select
 from app.models.agent_task import AgentTask,AgentRun,AgentExecution
 from app.models.business_route import BusinessRoute
-from app.services import business_router as router,task_agent_service as tasks
-from app.services.business_command_service import CommandRequest
-from app.services.intent_router import RouteDecision
-from app.services.task_agent_runtime import Tool,ToolResult
-from app.services.task_agent_tools import StockQuery
+from app.services.routing import business_router as router
+from app.services.agent import task_agent_service as tasks
+from app.services.routing.business_command_service import CommandRequest
+from app.services.routing.intent_router import RouteDecision
+from app.services.agent.task_agent_runtime import Tool,ToolResult
+from app.services.agent.task_agent_tools import StockQuery
 import scripts.test_tally_sync as fixtures
 
 
 class RouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_contextual_history_does_not_resume_or_mutate_old_task(self):
-        from app.services.intent_router_model import resolve,WireRoute
+        from app.services.routing.intent_router_model import resolve,WireRoute
         task_result=await tasks.create(self.db,self.principal,tasks.TaskCreate(message='Earlier purchase',request_id=secrets.token_hex(16),company_id=self.company.id))
         task=await tasks.scoped(self.db,self.principal,task_result['task_id']);task.status='needs_input';await self.db.commit()
         before=copy.deepcopy(task.state)
         async def classify(text,context,route_id):
             return resolve(WireRoute(intent='purchase_history_read',party_name='Sharma Traders',context_relation='continue_current'),context),{}
-        with patch('app.services.intent_router_model.classify',side_effect=classify),patch('app.services.supplier_purchase_read.read',AsyncMock(return_value={'response':'Native Cement lines','history_complete':True,'response_kind':'purchase_history'})) as read,patch.object(tasks,'resume',AsyncMock(side_effect=AssertionError('Read must not resume'))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('Read must not create'))):
+        with patch('app.services.routing.intent_router_model.classify',side_effect=classify),patch('app.services.tally.supplier_purchase_read.read',AsyncMock(return_value={'response':'Native Cement lines','history_complete':True,'response_kind':'purchase_history'})) as read,patch.object(tasks,'resume',AsyncMock(side_effect=AssertionError('Read must not resume'))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('Read must not create'))):
             result=await router.route(self.db,self.principal,self.request('Sharma Traders se kya khareeda hai',task_id=task.id,expected_revision=task.revision))
         await self.db.refresh(task)
         self.assertEqual(task.state,before);self.assertEqual(task.status,'needs_input')
         self.assertNotIn('task_id',result);read.assert_awaited_once()
 
     async def test_new_task_records_provider_for_worker(self):
-        with patch('app.services.ai_engine_manager.get_active_engine',AsyncMock(return_value='gemini')):
+        with patch('app.ai.engine_manager.get_active_engine',AsyncMock(return_value='gemini')):
             result=await tasks.create(self.db,self.principal,tasks.TaskCreate(message='Cement 5 bags',request_id=secrets.token_hex(16),company_id=self.company.id))
         task=await tasks.scoped(self.db,self.principal,result['task_id'])
         self.assertEqual(task.state['provider'],'gemini')
@@ -44,7 +45,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_question_reads_without_agent_and_replays_once(self):
         decision=RouteDecision(intent='purchase_history_read',relation='standalone',handler='domain_read',party_name='Sharma Traders',reason='semantic_purchase_history_read')
         request=self.request('Sharma Traders se kya khareeda hai',fields={'company_id':self.company.id})
-        with patch('app.services.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch('app.services.supplier_purchase_read.read',AsyncMock(return_value={'response':'Verified Cement purchase','history_complete':True,'response_kind':'purchase_history'})) as read,patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No purchase task'))):
+        with patch('app.services.routing.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch('app.services.tally.supplier_purchase_read.read',AsyncMock(return_value={'response':'Verified Cement purchase','history_complete':True,'response_kind':'purchase_history'})) as read,patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No purchase task'))):
             first=await router.route(self.db,self.principal,request)
             second=await router.route(self.db,self.principal,request)
         self.assertEqual(first,second);self.assertEqual(first['response_kind'],'purchase_history')
@@ -56,7 +57,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             patch('app.jobs.task_agent_jobs.principal_for',new=AsyncMock(return_value=self.principal)),
             patch.object(tasks,'enqueue',new=AsyncMock()),
             patch.object(router,'reserve_model',new=AsyncMock()),
-            patch('app.services.intent_router_model.classify',new=AsyncMock(return_value=(RouteDecision(intent='help',relation='standalone',handler='direct_reply',reason='semantic_help',conversational_reply='Supported tasks explained here.'),{})))]
+            patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(RouteDecision(intent='help',relation='standalone',handler='direct_reply',reason='semantic_help',conversational_reply='Supported tasks explained here.'),{})))]
         for p in self.patches:p.start()
 
     async def asyncTearDown(self):
@@ -94,9 +95,13 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             'stock_results':[{'data_source':'saved','quantity':'30'}]}))
         authorize=AsyncMock()
         tool=Tool('read_stock','Stock',StockQuery,'read',authorize,execute)
-        with patch('app.services.task_agent_tools.registry',return_value=[tool]), \
-             patch.object(router,'reserve_model',new=AsyncMock(side_effect=AssertionError('No model'))):
+        decision=RouteDecision(intent='stock_read',relation='switch_topic',handler='domain_read',
+            item_name='*',reason='semantic_stock_read')
+        with patch('app.services.agent.task_agent_tools.registry',return_value=[tool]), \
+             patch.object(router,'reserve_model',new=AsyncMock()), \
+             patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(decision,{'total_tokens':50}))) as classify:
             result=await router.route(self.db,self.principal,self.request('stock kitna hai',task_id=row.id,expected_revision=row.revision))
+        classify.assert_awaited_once()
         self.assertEqual(result['response'],'Saved Cement 30 bags');self.assertNotIn('task_id',result)
         self.assertEqual(row.state,before);authorize.assert_awaited_once();execute.assert_awaited_once()
 
@@ -107,7 +112,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
                 {'path':'lines.0.quantity','value':'5','quote':'5'},{'path':'lines.0.rate','value':'350','quote':'350'}])
         request=self.request(message,fields={'company_id':self.company.id})
         with patch.object(router,'reserve_model',new=AsyncMock()), \
-             patch('app.services.intent_router_model.classify',new=AsyncMock(return_value=(decision,{'total_tokens':100}))) as classify:
+             patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(decision,{'total_tokens':100}))) as classify:
             result=await router.route(self.db,self.principal,request)
             again=await router.route(self.db,self.principal,request)
         self.assertEqual(result,again);classify.assert_awaited_once()
@@ -138,14 +143,14 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_routing_retry_is_idempotent_and_cannot_retry_dispatch(self):
         from app.ai.groq_gateway import QuotaDeferred
-        from app.services import business_conversation_service as chats
+        from app.services.routing import business_conversation_service as chats
         conv=await chats.create_conversation(self.db,self.principal,chats.ConversationCreate(organization_id=self.org))
         request=self.request('Describe the tasks you support',conversation_id=conv['id'],conversation_revision=0)
         with patch.object(router,'reserve_model',new=AsyncMock(side_effect=QuotaDeferred('local_cap'))):
             failed=await router.route(self.db,self.principal,request)
         self.assertTrue(failed['can_retry_routing'])
         decision=RouteDecision(intent='help',relation='standalone',handler='direct_reply',reason='semantic_help',conversational_reply='I can help with supported tasks.')
-        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))) as model:
+        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))) as model:
             first=await router.retry(self.db,self.principal,failed['route_id'],'retry-routing-stable-1234')
             chat=await chats.scoped_conversation(self.db,self.principal,conv['id']);chat.revision+=1;await self.db.commit()
             again=await router.retry(self.db,self.principal,failed['route_id'],'retry-routing-stable-1234')
@@ -164,7 +169,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         decision=RouteDecision(intent='smalltalk',relation='standalone',handler='direct_reply',reason='semantic_smalltalk',conversational_reply='Main Philixa hoon.')
         with patch.dict(os.environ,{'PHILIXA_INTENT_ROUTER_ENABLED':'0','PHILIXA_TASK_AGENT_ENABLED':'1'}), \
              patch.object(router,'reserve_model',new=AsyncMock()), \
-             patch('app.services.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))) as classify, \
+             patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))) as classify, \
              patch.object(tasks,'create',new=AsyncMock(side_effect=AssertionError('No task for social chat'))), \
              patch.object(tasks,'resume',new=AsyncMock(side_effect=AssertionError('No accounting resume'))):
             self.assertTrue(router.frontdoor_enabled());self.assertFalse(router.enabled())
@@ -182,7 +187,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             request=self.request(message)
             decision=RouteDecision(intent='smalltalk',relation='standalone',handler='direct_reply',
                 reason='semantic',conversational_reply=answer)
-            with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.intent_router_model.classify',AsyncMock(return_value=(decision,{}))) as classify:
+            with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.routing.intent_router_model.classify',AsyncMock(return_value=(decision,{}))) as classify:
                 result=await router.route(self.db,self.principal,request)
                 replay=await router.route(self.db,self.principal,request)
             self.assertEqual(result['response'],answer)
@@ -193,10 +198,10 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(*answers)
 
     async def test_output_failure_retains_diagnostic_without_accounting_menu(self):
-        from app.services.intent_router_model import RoutingOutputError
+        from app.services.routing.intent_router_model import RoutingOutputError
         request=self.request('Do you remember who I am?')
         diagnostic=[{'field':'conversational_reply','type':'value_error'}]
-        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.intent_router_model.classify',AsyncMock(side_effect=RoutingOutputError(diagnostic))):
+        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.routing.intent_router_model.classify',AsyncMock(side_effect=RoutingOutputError(diagnostic))):
             result=await router.route(self.db,self.principal,request)
         row=await self.db.get(BusinessRoute,result['route_id'])
         self.assertEqual(row.telemetry['routing_diagnostic'],diagnostic)
@@ -204,9 +209,9 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('task_id',result)
 
     async def test_gemini_timeout_is_provider_failure_and_does_not_start_task(self):
-        from app.services.ai_engine_manager import EngineTimeout
+        from app.ai.engine_manager import EngineTimeout
         diagnostic={'model':'gemini-3.5-flash-lite','phase':'response_headers','elapsed_ms':7000,'request_sent_ms':65}
-        with patch('app.services.intent_router_model.classify',AsyncMock(side_effect=EngineTimeout(diagnostic))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No task on timeout'))):
+        with patch('app.services.routing.intent_router_model.classify',AsyncMock(side_effect=EngineTimeout(diagnostic))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No task on timeout'))):
             result=await router.route(self.db,self.principal,self.request('What did we buy from Example Vendor?'))
         self.assertEqual(result['issues'][0]['code'],'provider_response_timeout')
         self.assertIn('Gemini',result['response'])
@@ -216,8 +221,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row.telemetry['provider_timing'],diagnostic)
 
     async def test_gemini_503_is_service_unavailable_not_user_input_failure(self):
-        from app.services.ai_engine_manager import EngineRequestError
-        with patch('app.services.intent_router_model.classify',AsyncMock(side_effect=EngineRequestError('provider_http_error',503))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No task on provider failure'))):
+        from app.ai.engine_manager import EngineRequestError
+        with patch('app.services.routing.intent_router_model.classify',AsyncMock(side_effect=EngineRequestError('provider_http_error',503))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No task on provider failure'))):
             result=await router.route(self.db,self.principal,self.request('Show supplier purchases'))
         self.assertEqual(result['issues'][0]['code'],'provider_temporarily_unavailable')
         self.assertIn('503',result['response'])
@@ -230,7 +235,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         for message,intent,answer in examples:
             decision=RouteDecision(intent=intent,relation='standalone',handler='clarify' if intent=='unsupported' else 'direct_reply',
                 reason='semantic',conversational_reply=answer)
-            with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No task'))):
+            with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.routing.intent_router_model.classify',AsyncMock(return_value=(decision,{}))),patch.object(tasks,'create',AsyncMock(side_effect=AssertionError('No task'))):
                 result=await router.route(self.db,self.principal,self.request(message))
             self.assertEqual(result['response'],answer)
             self.assertNotIn('task_id',result)
@@ -241,7 +246,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         for status,reason in [(401,'provider_authentication_failed'),(403,'provider_access_denied')]:
             error=AIExtractionError('Provider rejected request')
             error.__cause__=urllib.error.HTTPError('https://api.groq.com',status,'rejected',{},None)
-            with patch('app.services.intent_router_model.classify',AsyncMock(side_effect=error)):
+            with patch('app.services.routing.intent_router_model.classify',AsyncMock(side_effect=error)):
                 result=await router.route(self.db,self.principal,self.request('Explain your role'))
             self.assertEqual(result['issues'][0]['code'],reason)
             self.assertIn(str(status),result['response'])
@@ -257,7 +262,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         context=await router.context_for(self.db,self.principal,request)
         self.assertEqual(context['task_id'],task.id)
         decision=RouteDecision(intent='smalltalk',relation='switch_topic',handler='direct_reply',reason='semantic',conversational_reply='Main Philixa hoon.')
-        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.intent_router_model.classify',AsyncMock(return_value=(decision,{}))):
+        with patch.object(router,'reserve_model',AsyncMock()),patch('app.services.routing.intent_router_model.classify',AsyncMock(return_value=(decision,{}))):
             result=await router.route(self.db,self.principal,request)
         self.assertNotIn('task_id',result);self.assertEqual(task.state,before)
         other=SimpleNamespace(**{**self.principal.__dict__,'organization_id':'other'})
@@ -269,7 +274,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             explicit_fields=[{'path':'lines.0.quantity','value':'5','quote':'5'}])
         with patch.dict(os.environ,{'PHILIXA_INTENT_ROUTER_ENABLED':'0'}), \
              patch.object(router,'reserve_model',new=AsyncMock()), \
-             patch('app.services.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))):
+             patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))):
             result=await router.route(self.db,self.principal,request)
         task=await tasks.scoped(self.db,self.principal,result['task_id'])
         self.assertIsNone(task.state.get('routing_first_step'))
@@ -287,16 +292,16 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         async def classify(*args):
             row.revision+=1;await self.db.commit()
             return RouteDecision(intent='task_reply',relation='continue_current',handler='domain_continuation',target_task_id=row.id,reason='reply'),{}
-        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.intent_router_model.classify',side_effect=classify):
+        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.routing.intent_router_model.classify',side_effect=classify):
             with self.assertRaises(HTTPException) as error:
                 await router.route(self.db,self.principal,self.request('rate 340',task_id=row.id,expected_revision=0))
         self.assertEqual(error.exception.status_code,409)
 
     async def test_help_topic_switch_keeps_foreground_but_yes_cannot_answer_old_task(self):
-        from app.services import business_conversation_service as chats
+        from app.services.routing import business_conversation_service as chats
         conv=await chats.create_conversation(self.db,self.principal,chats.ConversationCreate(organization_id=self.org))
         decision=RouteDecision(intent='purchase',relation='standalone',handler='agent',reason='new')
-        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))):
+        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))):
             first=await router.route(self.db,self.principal,self.request('Buy Cement',conversation_id=conv['id'],conversation_revision=0))
         task=await tasks.scoped(self.db,self.principal,first['task_id']);task.status='needs_input';await self.db.commit()
         before=copy.deepcopy(task.state)
@@ -315,7 +320,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             return decision,{}
         request=self.request('Describe how you could help my business')
         async with AsyncSessionLocal() as second:
-            with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.intent_router_model.classify',side_effect=classify) as model:
+            with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.routing.intent_router_model.classify',side_effect=classify) as model:
                 a,b=await asyncio.gather(router.route(self.db,self.principal,request),router.route(second,self.principal,request))
                 model.assert_awaited_once()
         self.assertEqual(a['route_id'],b['route_id'])
@@ -329,7 +334,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         async def interrupted(*args):
             await original(*args)
             raise ConnectionError('lost response after commit')
-        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))),patch.object(router,'dispatch',side_effect=interrupted):
+        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.routing.intent_router_model.classify',new=AsyncMock(return_value=(decision,{}))),patch.object(router,'dispatch',side_effect=interrupted):
             uncertain=await router.route(self.db,self.principal,request)
         self.assertEqual(uncertain['issues'][0]['code'],'dispatch_uncertain')
         result=await router.route(self.db,self.principal,request)
@@ -351,8 +356,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(error.exception.status_code,422);model.assert_not_awaited()
 
     async def test_invalid_model_evidence_is_clarification_not_provider_outage(self):
-        from app.services.intent_router_model import RoutingOutputError
-        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.intent_router_model.classify',new=AsyncMock(side_effect=RoutingOutputError([]))):
+        from app.services.routing.intent_router_model import RoutingOutputError
+        with patch.object(router,'reserve_model',new=AsyncMock()),patch('app.services.routing.intent_router_model.classify',new=AsyncMock(side_effect=RoutingOutputError([]))):
             result=await router.route(self.db,self.principal,self.request('Meri purani purchase badal do'))
         self.assertEqual(result['issues'][0]['code'],'routing_unclear')
         self.assertNotIn('task_id',result)

@@ -9,8 +9,8 @@ from scripts import test_invoice_extraction as fixture
 from app.database.session import AsyncSessionLocal
 from app.models.bill_document import BillDocument
 from app.models.invoice_ai_budget import InvoiceAIBudgetDebit as Debit
-from app.services import invoice_ai_budget as budget,invoice_extraction_jobs as jobs
-from app.services.invoice_extraction import _post_invoice_json
+from app.services.ocr import invoice_ai_budget as budget, invoice_extraction_jobs as jobs
+from app.services.ocr.invoice_extraction import _post_invoice_json
 from app.jobs.document_jobs import DocumentWorkerSettings
 
 class Limits(unittest.IsolatedAsyncioTestCase):

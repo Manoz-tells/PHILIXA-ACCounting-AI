@@ -1,10 +1,11 @@
 import copy,json,unittest
 from unittest.mock import patch
-from app.services import task_agent_prompts as prompts,task_agent_model as model
-from app.services.task_agent_prompt_baseline import BASELINE_PROMPT
-from app.services.task_agent_tools import StockQuery,NewPurchase,DraftMessage
+from app.ai import prompts_task_agent as prompts
+from app.services.agent import task_agent_model as model
+from app.ai.prompts_task_agent_baseline import BASELINE_PROMPT
+from app.services.agent.task_agent_tools import StockQuery,NewPurchase,DraftMessage
 from scripts.evaluate_agent_prompts import grade,tools_for,FIXTURES
-from app.services.task_agent_runtime import Decision
+from app.services.agent.task_agent_runtime import Decision
 
 class PromptTests(unittest.TestCase):
     def schemas(self,*names):return [{'name':name,'schema':{},'effect':'read'} for name in names]

@@ -8,19 +8,19 @@ from fastapi import HTTPException
 from sqlalchemy import delete
 from app.database.session import AsyncSessionLocal
 from app.models.agent_task import AgentTask, AgentRun, AgentExecution
-from app.services import task_agent_service as service
+from app.services.agent import task_agent_service as service
 
 
 class LifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_stock_topic_switch_preserves_prior_purchase_task(self):
         from app.api.v1.routes_business import command
-        from app.services.business_command_service import CommandRequest
+        from app.services.routing.business_command_service import CommandRequest
         from unittest.mock import AsyncMock
-        from app.services.intent_router import RouteDecision
+        from app.services.routing.intent_router import RouteDecision
         decision=RouteDecision(intent='stock_read',relation='switch_topic',handler='domain_read',item_name='*',reason='semantic')
         with patch.object(service,'enqueue',AsyncMock()),patch.object(service.drafts,'list_companies',AsyncMock(return_value={'companies':[]})), \
-             patch('app.services.business_router.reserve_model',AsyncMock()), \
-             patch('app.services.intent_router_model.classify',AsyncMock(return_value=(decision,{}))), \
+             patch('app.services.routing.business_router.reserve_model',AsyncMock()), \
+             patch('app.services.routing.intent_router_model.classify',AsyncMock(return_value=(decision,{}))), \
              patch('app.jobs.task_agent_jobs.principal_for',AsyncMock(return_value=self.principal)):
 
             first=await self.create()

@@ -5,10 +5,11 @@ from sqlalchemy import select,func
 from fastapi import HTTPException
 from app.models.tally import TallyAction,TallySnapshot
 from app.models.purchase_draft import PurchaseDraft
-from app.services import tally_sync as sync,purchase_draft_service as drafts,purchase_tax_service as tax
-from app.services.business_command_service import ParsedCommand,CommandRequest,guard_tally_scope
-from app.services.tally_connector import TallyError
-from app.services.tally_sync_protocol import serialize_catalog
+from app.services.tally import tally_sync as sync
+from app.services.purchase import purchase_draft_service as drafts, purchase_tax_service as tax
+from app.services.routing.business_command_service import ParsedCommand,CommandRequest,guard_tally_scope
+from app.services.tally.tally_connector import TallyError
+from app.services.tally.tally_sync_protocol import serialize_catalog
 import scripts.test_gst_purchase as gst_fixtures
 from scripts.test_gst_purchase import catalog,profile,content
 
@@ -52,7 +53,7 @@ class ChatGST(unittest.IsolatedAsyncioTestCase):
         row=await drafts.read_draft(self.db,self.principal,did)
         await tax.save_profile(self.db,self.principal,row['company_id'],tax.TaxProfileSave(revision=0,**profile()))
         saved=await drafts.save_draft(self.db,self.principal,did,drafts.DraftSave(revision=0,content=content()))
-        with patch.object(sync,'refresh_company',AsyncMock(side_effect=TallyError('offline'))),patch('app.services.purchase_memory_service.prepare_preview',AsyncMock()),patch.dict('os.environ',{'PHILIXA_GST_PURCHASE_ACCEPTANCE_ENABLED':'0'}):
+        with patch.object(sync,'refresh_company',AsyncMock(side_effect=TallyError('offline'))),patch('app.services.purchase.purchase_memory_service.prepare_preview',AsyncMock()),patch.dict('os.environ',{'PHILIXA_GST_PURCHASE_ACCEPTANCE_ENABLED':'0'}):
             result=await drafts.preview_draft(self.db,self.principal,did,drafts.DraftPreview(revision=saved['revision']))
             self.assertFalse(result['preview']['can_confirm'])
             action=await self.db.get(TallyAction,result['preview']['token'])

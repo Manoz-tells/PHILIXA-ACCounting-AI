@@ -7,7 +7,7 @@ $python = Join-Path $root '.helper-build\Scripts\python.exe'
 # Validate identity before installing dependencies or building anything.
 & $python -c 'import json,sys; from helper.msix_manifest import manifest; manifest(json.load(open(sys.argv[1],encoding="utf-8")))' $IdentityFile
 if ($LASTEXITCODE -ne 0) { throw 'Verified Partner Center metadata missing; MSIX withheld' }
-$releaseJson = & $python -c 'import json; from helper.runtime import VERSION; from app.services.tally_sync_protocol import PROTOCOL_VERSION; print(json.dumps({"version":VERSION,"protocol":PROTOCOL_VERSION}))'
+$releaseJson = & $python -c 'import json; from helper.runtime import VERSION; from app.services.tally.tally_sync_protocol import PROTOCOL_VERSION; print(json.dumps({"version":VERSION,"protocol":PROTOCOL_VERSION}))'
 if ($LASTEXITCODE -ne 0) { throw 'Connector release metadata unavailable; MSIX withheld' }
 $release = $releaseJson | ConvertFrom-Json
 if ($release.version -notmatch '^\d+\.\d+\.\d+$' -or [int]$release.protocol -lt 1) { throw 'Invalid connector release metadata' }

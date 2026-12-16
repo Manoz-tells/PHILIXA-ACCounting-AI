@@ -214,8 +214,10 @@ class TestJWTSecurityAndClaims:
     def test_jwt_tampered_signature_rejection(self) -> None:
         token = generate_jwt_token(user_id="usr_123", org_id="org_456")
         parts = token.split(".")
-        # Invert the last character of signature
-        tampered_signature = parts[2][:-1] + ("A" if parts[2][-1] != "A" else "B")
+        # Flip a real bit in the decoded signature bytes (avoid base64url trailing padding bits)
+        sig_bytes = jose_utils.base64url_decode(parts[2].encode("utf-8"))
+        tampered_sig_bytes = bytes([sig_bytes[0] ^ 0x01]) + sig_bytes[1:]
+        tampered_signature = jose_utils.base64url_encode(tampered_sig_bytes).decode("utf-8")
         tampered_token = f"{parts[0]}.{parts[1]}.{tampered_signature}"
         
         with pytest.raises(JWTError):

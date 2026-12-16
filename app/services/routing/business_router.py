@@ -510,7 +510,7 @@ async def route(db,principal,request):
                 # No database lock/transaction remains held during provider I/O.
                 from app.services.routing.intent_router_model import classify
                 from app.ai.engine_manager import get_active_engine,provider_scope
-                async with asyncio.timeout(20):
+                async with asyncio.timeout(30):
                     selected_provider=await get_active_engine()
                     row.telemetry={**row.telemetry,'provider':selected_provider}
                     with provider_scope(selected_provider):

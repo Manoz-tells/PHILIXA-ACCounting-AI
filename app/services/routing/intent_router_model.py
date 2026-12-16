@@ -255,7 +255,7 @@ async def classify(message,context,route_id):
 
     if engine == "gemini":
         try:
-            content, data = await _classify_gemini(message, context, timeout_seconds=15)
+            content, data = await _classify_gemini(message, context, timeout_seconds=20)
         except (EngineRequestError, EngineTimeout) as exc:
             failover_eligible = (
                 isinstance(exc, EngineTimeout)

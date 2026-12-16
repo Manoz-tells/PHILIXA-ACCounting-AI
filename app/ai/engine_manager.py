@@ -26,8 +26,8 @@ async def start_transport():
         _transports[loop]['owners']+=1
         return
     # TLS verification remains enabled; no credentials on the shared client.
-    client=http_client(timeout=httpx.Timeout(20,connect=3,write=3,pool=1),
-        limits=httpx.Limits(max_connections=10,max_keepalive_connections=5,keepalive_expiry=180),
+    client=http_client(timeout=httpx.Timeout(20,connect=5,write=5,pool=2),
+        limits=httpx.Limits(max_connections=10,max_keepalive_connections=5,keepalive_expiry=45),
         follow_redirects=False)
     _transports[loop]={'client':client,'owners':1}
 
@@ -158,12 +158,13 @@ def _thinking_config_for(active_model: str) -> dict | None:
 
 
 async def call_gemini_json(system_prompt,user_content,schema=None,timeout_seconds=8,max_output_tokens=4096):
-    """Bounded call within a total deadline with one fallback retry on 404/502/503/504."""
+    """Bounded call within a total deadline with per-attempt timeout and transient fallback."""
     settings=get_settings();key=settings.gemini_api_key
     if not key:raise EngineRequestError('provider_authentication_missing')
     model=os.getenv('PHILIXA_GEMINI_MODEL','gemini-3.1-flash-lite').removeprefix('models/').strip()
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,100}',model):raise EngineRequestError('provider_model_invalid')
-    fallback_raw=os.getenv('PHILIXA_GEMINI_FALLBACK_MODEL','gemini-3.5-flash-lite').removeprefix('models/').strip()
+    fallback_env=os.getenv('PHILIXA_GEMINI_FALLBACK_MODEL')
+    fallback_raw=('gemini-3-flash-preview' if fallback_env is None else fallback_env).removeprefix('models/').strip()
     if fallback_raw and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}',fallback_raw):raise EngineRequestError('provider_model_invalid')
     base_config={'temperature':0,'maxOutputTokens':int(max_output_tokens),'responseMimeType':'application/json'}
     if schema is not None:base_config['responseJsonSchema']=gemini_wire_schema(schema)
@@ -173,7 +174,10 @@ async def call_gemini_json(system_prompt,user_content,schema=None,timeout_second
         async with asyncio.timeout(timeout_seconds):
             deadline=asyncio.get_running_loop().time()+timeout_seconds
             async with gemini_client() as client:
-                models_to_try=[model,fallback_raw] if fallback_raw and fallback_raw!=model else [model]
+                candidates=[model]
+                if fallback_raw:candidates.append(fallback_raw)
+                if fallback_env is None:candidates.append('gemini-3.1-flash-lite-preview')
+                models_to_try=list(dict.fromkeys(candidates))
                 for attempt_idx,active_model in enumerate(models_to_try,start=1):
                     attempts=attempt_idx
                     timing=TransportTiming(active_model)
@@ -183,12 +187,24 @@ async def call_gemini_json(system_prompt,user_content,schema=None,timeout_second
                     if thinking_cfg is not None:config['thinkingConfig']=thinking_cfg
                     payload={'systemInstruction':{'parts':[{'text':system_prompt}]},'contents':[{'role':'user','parts':[{'text':user_content}]}],'generationConfig':config}
                     remaining=max(0.1,deadline-asyncio.get_running_loop().time())
-                    response=await client.post(f'https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent',
-                        headers={'x-goog-api-key':key},json=payload,
-                        timeout=httpx.Timeout(remaining,connect=min(3,remaining),write=min(3,remaining),pool=min(1,remaining)),
-                        extensions={'trace':timing.trace})
+                    if attempt_idx==1 and len(models_to_try)>1:
+                        attempt_timeout=min(remaining,max(6.0,timeout_seconds*0.55))
+                    elif attempt_idx<len(models_to_try):
+                        attempt_timeout=min(remaining,max(4.5,remaining*0.6))
+                    else:
+                        attempt_timeout=remaining
+                    try:
+                        response=await client.post(f'https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent',
+                            headers={'x-goog-api-key':key},json=payload,
+                            timeout=httpx.Timeout(attempt_timeout,connect=min(5,attempt_timeout),write=min(5,attempt_timeout),pool=min(2,attempt_timeout)),
+                            extensions={'trace':timing.trace})
+                    except (httpx.TimeoutException,httpx.TransportError):
+                        if attempt_idx<len(models_to_try) and (deadline-asyncio.get_running_loop().time())>1.5:
+                            await asyncio.sleep(0.2)
+                            continue
+                        raise
                     timing.values.update(http_status=response.status_code,phase='decode')
-                    if response.status_code in (404,502,503,504) and attempt_idx<len(models_to_try) and (deadline-asyncio.get_running_loop().time())>1.5:
+                    if response.status_code in (404,500,502,503,504) and attempt_idx<len(models_to_try) and (deadline-asyncio.get_running_loop().time())>1.5:
                         await asyncio.sleep(0.4)
                         continue
                     if response.status_code!=200:raise EngineRequestError('provider_http_error',response.status_code)

@@ -1073,8 +1073,68 @@ def test_wire_none_list_coercion_and_default_gemini_31(monkeypatch: pytest.Monke
     called_urls = _patch_gemini_client(monkeypatch, [_FakeResponse(503), _FakeResponse(200, _gemini_ok_payload())])
     _, usage = asyncio.run(call_gemini_json("sys", "user", timeout_seconds=8))
     assert called_urls[0].endswith("/models/gemini-3.1-flash-lite:generateContent")
-    assert called_urls[1].endswith("/models/gemini-3.5-flash-lite:generateContent")
-    assert usage["model"] == "gemini-3.5-flash-lite"
+    assert called_urls[1].endswith("/models/gemini-3-flash-preview:generateContent")
+    assert usage["model"] == "gemini-3-flash-preview"
+
+
+def test_gemini_timeout_and_500_fall_back_to_next_model(monkeypatch: pytest.MonkeyPatch):
+    import httpx as real_httpx
+
+    # 1. ReadTimeout on Attempt #1 falls back cleanly to 2nd model
+    monkeypatch.setenv("PHILIXA_GEMINI_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("PHILIXA_GEMINI_FALLBACK_MODEL", "gemini-3-flash-preview")
+    called_urls: list[str] = []
+    outcomes: list[object] = [
+        real_httpx.ReadTimeout("stalled edge socket"),
+        _FakeResponse(200, _gemini_ok_payload()),
+    ]
+
+    class _FakeTimeoutClient:
+        async def post(self, url: str, **kwargs):
+            called_urls.append(url)
+            item = outcomes.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+    class _FakeCM:
+        async def __aenter__(self):
+            return _FakeTimeoutClient()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(ai_engine_manager, "get_settings", lambda: SimpleNamespace(gemini_api_key="test-key"))
+    monkeypatch.setattr(ai_engine_manager, "gemini_client", lambda: _FakeCM())
+    out, usage = asyncio.run(call_gemini_json("sys", "user", timeout_seconds=12))
+    assert out == '{"intent": "general_chat"}'
+    assert usage["attempts"] == 2
+    assert usage["model"] == "gemini-3-flash-preview"
+
+    # 2. Persistent ReadTimeout across all models raises EngineTimeout
+    outcomes.extend([
+        real_httpx.ReadTimeout("stalled-1"),
+        real_httpx.ReadTimeout("stalled-2"),
+    ])
+    with pytest.raises(ai_engine_manager.EngineTimeout):
+        asyncio.run(call_gemini_json("sys", "user", timeout_seconds=12))
+
+    # 3. Unset fallback env appends gemini-3.1-flash-lite-preview as 3rd model after 503 + 500
+    monkeypatch.delenv("PHILIXA_GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("PHILIXA_GEMINI_FALLBACK_MODEL", raising=False)
+    called_urls.clear()
+    outcomes.extend([
+        _FakeResponse(503),
+        _FakeResponse(500),
+        _FakeResponse(200, _gemini_ok_payload()),
+    ])
+    _, usage3 = asyncio.run(call_gemini_json("sys", "user", timeout_seconds=20))
+    assert len(called_urls) == 3
+    assert called_urls[0].endswith("/models/gemini-3.1-flash-lite:generateContent")
+    assert called_urls[1].endswith("/models/gemini-3-flash-preview:generateContent")
+    assert called_urls[2].endswith("/models/gemini-3.1-flash-lite-preview:generateContent")
+    assert usage3["attempts"] == 3
+    assert usage3["model"] == "gemini-3.1-flash-lite-preview"
 
 
 

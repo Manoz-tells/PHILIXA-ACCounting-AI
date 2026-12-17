@@ -74,6 +74,15 @@ class _FakeRouteDB:
     async def commit(self):
         self.commits += 1
 
+    async def rollback(self):
+        pass
+
+    async def get(self, model, ident, **kwargs):
+        for row in reversed(self.rows):
+            if row.id == ident:
+                return row
+        return None
+
 
 def _make_request(text: str, **overrides) -> CommandRequest:
     base = {
@@ -375,3 +384,35 @@ def test_business_router_route_uses_route_cache_on_repeat_read(monkeypatch):
     assert res4['status'] == 'completed'
     assert classify_mock.await_count == 3
     assert len(reserve_calls) == 3
+
+
+def test_business_router_releases_pre_dispatch_lock_on_cancelled_error(monkeypatch):
+    monkeypatch.setenv('PHILIXA_ROUTE_CACHE_ENABLED', '0')
+    monkeypatch.setenv('PHILIXA_INTENT_ROUTER', '1')
+    monkeypatch.setenv('PHILIXA_INTENT_ROUTER_MODEL_AVAILABLE', '1')
+
+    from app.ai import engine_manager
+
+    monkeypatch.setattr(engine_manager, 'get_active_engine', AsyncMock(return_value='gemini'))
+    monkeypatch.setattr(business_router, 'context_for', AsyncMock(return_value=_base_context()))
+    monkeypatch.setattr(business_router, 'fast_route', lambda *a, **kw: None)
+
+    async def fake_reserve(db, row):
+        row.status = 'classifying'
+        row.telemetry = {**row.telemetry, 'model_attempts': 1}
+
+    monkeypatch.setattr(business_router, 'reserve_model', fake_reserve)
+    monkeypatch.setattr(intent_router_model, 'classify', AsyncMock(side_effect=asyncio.CancelledError()))
+
+    principal = SimpleNamespace(organization_id='org-1', user_id='user-1', role='owner')
+    db = _FakeRouteDB()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(business_router.route(db, principal, _make_request('Abhi Cement kitna pada hai?', request_id='req-cancel-test-0001')))
+
+    assert len(db.rows) == 1
+    row = db.rows[0]
+    assert row.status == 'failed'
+    assert row.result['can_retry_routing'] is True
+    assert row.telemetry['failure_type'] == 'CancelledError'
+    assert row.result['issues'][0]['code'] == 'routing_cancelled'
+    assert db.commits >= 2

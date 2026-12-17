@@ -587,6 +587,19 @@ async def route(db,principal,request):
         row.status='failed';row.result={'http_status':exc.status_code,'detail':exc.detail}
         await db.commit()
         raise
+    except asyncio.CancelledError:
+        async def _release_cancelled():
+            await db.rollback()
+            stale=await db.get(BusinessRoute,ident,populate_existing=True)
+            if stale and stale.status in ('routing','classifying'):
+                stale.status='failed'
+                stale.result={**clarification('Pichhla request cancel hua. Dobara try kar sakte hain.','routing_cancelled'),'can_retry_routing':True}
+                stale.telemetry={**(stale.telemetry or {}),'failure_type':'CancelledError'}
+                stale.updated_at=tasks.now()
+                await db.commit()
+        try:await asyncio.shield(_release_cancelled())
+        except BaseException:pass
+        raise
     except Exception as exc:
         # Provider failures never silently enter a write workflow or wait loop.
         await db.rollback()
@@ -690,7 +703,7 @@ async def replay(db,principal,row):
         row.result={**result,'route_id':row.id,'router_version':VERSION,'routing_mode':'full' if enabled() else 'conversation_guard'};row.status='completed'
         row.context_data={**row.context_data,'foreground_task_id':task.id}
         await db.commit();return row.result
-    if row.status!='dispatching' and tasks.now()-row.updated_at>timedelta(seconds=20):
+    if row.status!='dispatching' and tasks.now()-row.updated_at>timedelta(seconds=30):
         row.status='failed';row.result=clarification('Pichhli routing complete nahi hui. Koi success assume nahi ki. Naya message bhejein.','routing_interrupted')
         await db.commit();return {**row.result,'route_id':row.id,'router_version':VERSION,'routing_mode':'full' if enabled() else 'conversation_guard'}
     return {**clarification('Ye message process ho raha hai. Is request ko dobara execute nahi kiya.','routing_in_progress'),

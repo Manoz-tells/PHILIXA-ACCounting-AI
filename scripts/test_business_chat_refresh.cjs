@@ -21,6 +21,7 @@ const requests=[];let putCount=0;
 let agentEnabled=false,routerEnabled=false;
 const agentRequests=[];
 let agentResult={task_id:'a'.repeat(32),task_revision:0,status:'needs_input',response:'Supplier aur date batayein.'};
+let pendingRetryResolver=null,retryErrorDetail=null;
 const purchaseRequests=[];let purchaseConflict=false;
 const conversations=new Map();let chatCounter=0;
 const ownChats=()=>[...conversations.values()].filter(chat=>!chat.deleted&&chat.user_id===scope?.user_id&&chat.organization_id===scope?.organization_id).reverse();
@@ -36,6 +37,10 @@ function page(sessionStorage=legacyStorage){
       requests.push(url);let value;
       const prefix='/api/v1/business/conversations';
       if(url.endsWith('/task-capabilities')){value={enabled:agentEnabled,router_enabled:routerEnabled};
+      }else if(url.includes('/api/v1/business/routing/')&&url.endsWith('/retry')){
+        if(retryErrorDetail){const detail=retryErrorDetail;retryErrorDetail=null;return {ok:false,status:409,json:async()=>({detail})};}
+        if(pendingRetryResolver){const res=await new Promise(resolve=>{pendingRetryResolver=resolve;});return {ok:true,json:async()=>res};}
+        value={route_id:'f'.repeat(32),response:'Retry complete',can_retry_routing:false};
       }else if(url.startsWith('/api/v1/business/tasks/')){value=agentResult;
       }else if(agentEnabled&&url.endsWith('/command')){
         agentRequests.push(JSON.parse(options.body));value=agentResult;
@@ -245,5 +250,30 @@ async function flush(){for(let i=0;i<150;i++)await Promise.resolve();}
   await masterBtn.listeners.click();await flush();
   assert.equal(agentRequests.at(-1).task_id,'e'.repeat(32),'master button targets saved task id directly');
   assert.equal(agentRequests.at(-1).expected_revision,2,'master button sends expected_revision directly');
+  setServerMessages([{role:'assistant',text:'Gemini se jawab time limit mein nahi aaya.',data:{route_id:'f'.repeat(32),can_retry_routing:true,response:'Gemini se jawab time limit mein nahi aaya.'}}]);
+  const retryPage=page(emptyTabStorage);await flush();
+  const retryBtn=retryPage.get('businessMessages').children[0].querySelectorAll('button').find(btn=>btn.textContent==='Retry message');
+  assert(retryBtn,'failed route renders Retry message button');
+  let holdResolve;pendingRetryResolver=v=>holdResolve?.(v);
+  const reqCountBeforeRetry=agentRequests.length;
+  const retryClickPromise=retryBtn.listeners.click();await flush();
+  assert.equal(retryBtn.disabled,true,'Retry message button disables while retry is in-flight');
+  assert.equal(retryPage.get('businessVoiceStatus').textContent,'Dobara try kar raha hoon…','Retry message shows active loading status');
+  retryPage.get('businessInput').value='concurrent message';
+  retryPage.get('businessComposer').listeners.submit({preventDefault(){}});await flush();
+  assert.equal(agentRequests.length,reqCountBeforeRetry,'concurrent submit is blocked while Retry message is in-flight');
+  assert.equal(retryPage.get('businessInput').value,'concurrent message','blocked message remains in input');
+  pendingRetryResolver({route_id:'f'.repeat(32),response:'Recovered answer',can_retry_routing:false,provider:'gemini'});
+  await retryClickPromise;await flush();
+  assert.equal(retryPage.get('businessMessages').children[0].querySelector('.business-message-text').textContent,'Recovered answer','Retry message updates assistant response on completion');
+  retryPage.get('businessComposer').listeners.submit({preventDefault(){}});await flush();
+  assert.equal(agentRequests.length,reqCountBeforeRetry+1,'composer unlocks after Retry message finishes');
+  setServerMessages([{role:'assistant',text:'Failed again',data:{route_id:'f'.repeat(32),can_retry_routing:true,response:'Failed again'}}]);
+  const retryErrPage=page(emptyTabStorage);await flush();
+  const retryErrBtn=retryErrPage.get('businessMessages').children[0].querySelectorAll('button').find(btn=>btn.textContent==='Retry message');
+  retryErrorDetail='Retry unavailable; reload chat.';
+  await retryErrBtn.listeners.click();await flush();
+  assert.equal(retryErrBtn.disabled,false,'Retry button re-enables cleanly on HTTP error');
+  assert.equal(retryErrPage.get('businessVoiceStatus').textContent,'Retry unavailable; reload chat.','HTTP error displays cleanly without unhandled rejection');
   console.log('PASS: chat restore/scope safety plus task creation/resume identity and status-only task polling');
 })().catch(e=>{console.error(e);process.exitCode=1;});

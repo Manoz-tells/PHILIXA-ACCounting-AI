@@ -679,6 +679,23 @@
       }catch{/* Manual status remains available; no unbounded retry. */}
     },[2000,4000,8000,12000][attempt]);
   }
+  async function runRetryAction(button, label, action) {
+    if (busy || loadingChat || root.inert) return;
+    const marker = epoch;
+    busy = true; button.disabled = true; status.textContent = label;
+    requestController = new AbortController();
+    try {
+      await saveQueue;
+      if (marker !== epoch) return;
+      await action(marker, requestController.signal);
+      if (marker === epoch) status.textContent = storageWarning;
+    } catch (err) {
+      if (marker === epoch) status.textContent = err?.message || 'Retry failed; dobara try karein.';
+    } finally {
+      if (marker === epoch) { busy = false; requestController = null; resize(); }
+      if (button.isConnected) button.disabled = false;
+    }
+  }
   function renderTools(node, data, originalText) {
     const taskText=node.querySelector('.business-message-text');
     if(taskText){
@@ -707,28 +724,29 @@
     if((!data.response_kind||['document_answer','document_upload'].includes(data.response_kind))&&!data.proposal)window.renderChatBillSources?.(tools,data);
     if(data.document_task&&data.status==='needs_input'&&data.attachment_sources?.some(source=>!source.drafts?.length&&['error','paused_budget'].includes(source.extraction_status))){
       const retryId=window.crypto.randomUUID();
-      toolButton(tools,'Retry bill check',async()=>{
-        const marker=epoch;
+      const billRetryBtn=toolButton(tools,'Retry bill check',()=>runRetryAction(billRetryBtn,'Bill dobara check kar raha hoon…',async(marker,signal)=>{
+        if(!node.isConnected)return;
         const response=await window.fetchWithAuth('/api/v1/business/tasks/'+encodeURIComponent(data.task_id)+'/resume',{
-          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expected_revision:data.task_revision,request_id:retryId,retry_documents:true})});
+          method:'POST',headers:{'Content-Type':'application/json'},signal,body:JSON.stringify({expected_revision:data.task_revision,request_id:retryId,retry_documents:true})});
         const result=await response.json();if(!response.ok)throw new Error(typeof result.detail==='string'?result.detail:'Retry unavailable; reload current task.');
         if(marker!==epoch||!node.isConnected)return;
         node.querySelectorAll('.business-tools').forEach(t=>t.remove());renderTools(node,result,originalText);
-      });
+      }));
     }
     if(data.route_id&&data.can_retry_routing){
       data.routing_retry_request_id=data.routing_retry_request_id||window.crypto.randomUUID();
-      toolButton(tools,'Retry message',async()=>{
-        const marker=epoch;
+      const retryBtn=toolButton(tools,'Retry message',()=>runRetryAction(retryBtn,'Dobara try kar raha hoon…',async(marker,signal)=>{
+        if(!node.isConnected)return;
         const response=await window.fetchWithAuth('/api/v1/business/routing/'+encodeURIComponent(data.route_id)+'/retry',{
-          method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({request_id:data.routing_retry_request_id})});
+          method:'POST',headers:{'Content-Type':'application/json'},signal,body:JSON.stringify({request_id:data.routing_retry_request_id})});
         const current=await response.json();
         if(!response.ok)throw new Error(typeof current.detail==='string'?current.detail:'Retry unavailable; reload chat.');
         if(marker!==epoch||!node.isConnected)return;
+        if(current?.provider)updateEngineUI(current.provider);
         setMessageText(node, displayTextFor(current, current.response), 'assistant');
         if(node.chatRecord)node.chatRecord.text=current.response;
         node.querySelectorAll('.business-tools').forEach(t=>t.remove());renderTools(node,current,originalText);
-      });
+      }));
     }
     if(data.route_id&&data.issues?.some(i=>['routing_in_progress','dispatch_uncertain'].includes(i.code))){
       toolButton(tools,'Status dekhein',async()=>{

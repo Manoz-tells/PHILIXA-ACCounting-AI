@@ -161,3 +161,50 @@ async def _verify_live_warehouse_queries():
     assert r_latest["rows"][0]["voucher_date"] == "2026-11-02"
     assert r_latest["rows"][0]["party_name"] == "Philixa GST TEST Supplier Local"
     assert r_latest["rows"][0]["item_name"] == "Philixa GST TEST Goods18"
+
+    # 11. Company GST Profile (Phase 1 + Phase 2 live verification)
+    q_co = SemanticQuery(
+        dataset="company_profile",
+        metrics=["voucher_count"],
+        dimensions=["is_gst_on", "gstin", "state", "books_from"],
+    )
+    r_co = await execute_semantic_query(org_id, comp_id, q_co, today_date="2026-12-17")
+    assert r_co["warehouse_ready"] is True
+    assert r_co["rows"][0]["is_gst_on"] == "Yes"
+    assert r_co["rows"][0]["gstin"] == "06ABCPE1234F1ZF"
+    assert r_co["rows"][0]["state"] == "Haryana"
+
+    # 12. Ledger GSTIN / State / GST Reg Type + Fuzzy plural match ("Suppliers")
+    q_led_meta = SemanticQuery(
+        dataset="ledger_balances",
+        metrics=["closing_balance"],
+        dimensions=["party_name", "gstin", "state", "gst_registration_type"],
+        filters=[SemanticFilter(field="party_name", op="eq", value="Philixa GST TEST Suppliers Local")],
+    )
+    r_led_meta = await execute_semantic_query(org_id, comp_id, q_led_meta, today_date="2026-12-17")
+    assert r_led_meta["needs_clarification"] is False
+    assert r_led_meta["rows"][0]["party_name"] == "Philixa GST TEST Supplier Local"
+    assert r_led_meta["rows"][0]["gstin"] == "06ABCPF1234G1ZC"
+    assert r_led_meta["rows"][0]["state"] == "Haryana"
+    assert r_led_meta["rows"][0]["gst_registration_type"] == "Regular"
+
+    # 13. Nested group_lineage + fuzzy group typo resolution ("sundry creditor" / "current liabilities")
+    q_grp_typo = SemanticQuery(
+        dataset="ledger_balances",
+        metrics=["closing_balance"],
+        dimensions=["party_name"],
+        filters=[SemanticFilter(field="ledger_group", op="eq", value="sundry creditor")],
+        limit=25,
+    )
+    r_grp_typo = await execute_semantic_query(org_id, comp_id, q_grp_typo, today_date="2026-12-17")
+    assert len(r_grp_typo["rows"]) == 4
+
+    q_grp_parent = SemanticQuery(
+        dataset="ledger_balances",
+        metrics=["closing_balance"],
+        dimensions=["party_name"],
+        filters=[SemanticFilter(field="ledger_group", op="eq", value="Current Liabilities")],
+        limit=25,
+    )
+    r_grp_parent = await execute_semantic_query(org_id, comp_id, q_grp_parent, today_date="2026-12-17")
+    assert len(r_grp_parent["rows"]) >= 4

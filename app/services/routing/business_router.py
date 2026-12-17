@@ -269,8 +269,106 @@ async def _dispatch_report_read(db, principal, decision, context):
     company_label = (result.get('mcp_report') or {}).get('company') or context.get('company_name') or context.get('company_identity') or 'Selected company'
     if capability == 'read_result':
         view = result.get('mcp_report') or {}
-        cols = view.get('columns') or []
-        rows = view.get('rows') or []
+        cols = list(view.get('columns') or [])
+        rows = list(view.get('rows') or [])
+
+        if decision.report == 'get_company_info' and rows and cols:
+            try:
+                from app.services.tally.semantic_query import get_company_gst_profile_warehouse
+                prof = await get_company_gst_profile_warehouse(principal.organization_id, context['company_id'])
+                if prof and (prof.get('is_gst_on') is not None or prof.get('company_gstin')):
+                    gst_flag = 'Yes' if prof.get('is_gst_on') is True else ('No' if prof.get('is_gst_on') is False else 'Unknown')
+                    extras = [('ISGSTON', gst_flag)]
+                    if prof.get('company_gstin'):
+                        extras.append(('COMPANYGSTIN', prof['company_gstin']))
+                    if prof.get('gst_registrations'):
+                        reg_txt = ', '.join(
+                            f"{r.get('name', 'Reg')}: {r.get('gstin')}"
+                            for r in prof['gst_registrations']
+                            if r.get('gstin')
+                        )
+                        if reg_txt:
+                            extras.append(('GSTREGISTRATIONS', reg_txt))
+                    for col_name, col_val in extras:
+                        if col_name not in cols:
+                            cols.append(col_name)
+                            rows[0] = list(rows[0]) + [col_val]
+                    view = {**view, 'columns': cols, 'rows': rows}
+                    result = {**result, 'mcp_report': view}
+            except Exception:
+                pass
+
+        if decision.report == 'get_ledgers' and not rows and mcp_arguments.get('query'):
+            try:
+                from app.services.tally.semantic_query import resolve_ledger_fuzzy
+                f_res = await resolve_ledger_fuzzy(principal.organization_id, context['company_id'], mcp_arguments['query'])
+                if f_res.get('ambiguous') and f_res.get('candidates'):
+                    cands = f_res['candidates']
+                    return {
+                        'response': f"**{mcp_arguments['query']}** se milte hue ek se zyada ledgers mile. Kya aap inmein se koi ledger dekhna chahte hain?",
+                        'tally_choices': [{'name': c, 'command': {'text': f"{c} ledger details dikhao"}} for c in cands],
+                        'needs_clarification': True,
+                        'period': period_info,
+                        'data_source': 'warehouse_rls',
+                        'status': 'needs_input',
+                        'response_kind': 'domain_read',
+                        'can_resume': False,
+                    }
+                if f_res.get('matched'):
+                    m = f_res['matched']
+                    analytics_rep = {
+                        'company': company_label,
+                        'title': 'Ledger Details (Matched)',
+                        'dataset': 'ledger_balances',
+                        'columns': ['Ledger', 'Group', 'GSTIN', 'State', 'GST Reg Type', 'Closing Balance'],
+                        'rows': [[
+                            m['name'],
+                            m.get('parent_group') or 'Primary',
+                            m.get('gstin') or 'N/A',
+                            m.get('state') or 'N/A',
+                            m.get('gst_registration_type') or 'N/A',
+                            m.get('closing_balance') or '0.00',
+                        ]],
+                        'total_rows': 1,
+                        'synced_at': f_res.get('synced_at'),
+                        'period': None,
+                        'note': f"Matched query '{mcp_arguments['query']}' -> '{m['name']}'.",
+                    }
+                    summary = (
+                        f"Ledger list — Company: {company_label} | Source: Warehouse (Matched `{mcp_arguments['query']}` -> **{m['name']}**)\n"
+                        f"- NAME: {m['name']} | PARENT: {m.get('parent_group') or 'Primary'} | "
+                        f"GSTIN: {m.get('gstin') or 'N/A'} | STATE: {m.get('state') or 'N/A'} | "
+                        f"GSTREG: {m.get('gst_registration_type') or 'N/A'} | CLOSINGBALANCE: {m.get('closing_balance') or '0.00'}"
+                    )
+                    return {
+                        'response': summary,
+                        'analytics_report': analytics_rep,
+                        'period': period_info,
+                        'data_source': 'warehouse_rls',
+                        'status': 'completed',
+                        'response_kind': 'domain_read',
+                        'can_resume': False,
+                    }
+            except Exception:
+                pass
+
+        nearest_hint = None
+        if decision.report == 'get_vouchers' and not rows and mcp_arguments.get('from') and mcp_arguments.get('from') == mcp_arguments.get('to') and dates.get('from_date'):
+            try:
+                from app.services.tally.semantic_query import get_nearest_voucher_dates
+                hint_info = await get_nearest_voucher_dates(principal.organization_id, context['company_id'], dates['from_date'])
+                if hint_info:
+                    hint_parts = []
+                    if hint_info.get('inactive_on_day'):
+                        hint_parts.append(f"Is date par {hint_info['inactive_on_day']} Optional/Cancelled voucher hai")
+                    near = [d for d in (hint_info.get('prev_date'), hint_info.get('next_date')) if d]
+                    if near:
+                        hint_parts.append('Sabse nazdeek posted voucher dates: ' + ', '.join(near))
+                    if hint_parts:
+                        nearest_hint = ' · '.join(hint_parts) + '.'
+            except Exception:
+                pass
+
         lines = []
         if item_sales_limitation:
             lines.append('Item-wise sales breakdown is Tally connector mein available nahi hai (`get_sales_register` sirf monthly overall sales totals deta hai; item ke naam aur sold quantity return nahi hote).')
@@ -288,6 +386,8 @@ async def _dispatch_report_read(db, principal, decision, context):
                 lines.append('Selected period mein koi non-zero record nahi mila.')
         else:
             lines.append('Selected period mein report mein koi record nahi mila.')
+            if nearest_hint:
+                lines.append(nearest_hint)
         payload = {
             **result,
             'response': '\n'.join(lines),
@@ -363,8 +463,17 @@ async def dispatch(db,principal,request,row,decision,context):
                     report_dates=[d.model_dump() for d in decision.report_dates],
                 )
             from app.services.tally.supplier_purchase_read import read as history_read
+            party_arg = decision.party_name
+            if party_arg:
+                try:
+                    from app.services.tally.semantic_query import resolve_ledger_fuzzy
+                    f_res = await resolve_ledger_fuzzy(principal.organization_id, context['company_id'], party_arg)
+                    if not f_res.get('ambiguous') and f_res.get('matched'):
+                        party_arg = f_res['matched']['name']
+                except Exception:
+                    pass
             dates={d.field:d.value for d in decision.report_dates}
-            result=await history_read(db,principal,context['company_id'],decision.party_name,
+            result=await history_read(db,principal,context['company_id'],party_arg,
                 item_name=decision.item_name,
                 from_date=dates.get('from_date'),to_date=dates.get('to_date') or dates.get('as_of'),
                 ranking=decision.ranking)

@@ -18,7 +18,7 @@ async def request_job(device, operation, **parameters):
         raise TallyError('Unsupported helper operation.')
     redis = await get_redis_client()
     job_id = secrets.token_hex(16)
-    started, outcome = perf_counter(), 'error'
+    started, outcome, error_detail = perf_counter(), 'error', ''
     job = {'id': job_id, 'device_id': device.id, 'organization_id': device.organization_id,
            'credential_version': device.credential_hash, 'operation': operation, **parameters}
     try:
@@ -65,10 +65,13 @@ async def request_job(device, operation, **parameters):
             raise TallyError(data['error'][:200])
         outcome = 'ok'
         return data['data']
+    except TallyError as exc:
+        error_detail = str(exc)[:160]
+        raise
     finally:
         await redis.delete('tally:job:' + job_id, 'tally:result:' + job_id)
         await redis.aclose()
-        logger.info('tally_bridge job=%s device=%s operation=%s outcome=%s duration_ms=%.1f',job_id,device.id,operation,outcome,(perf_counter()-started)*1000)
+        logger.info('tally_bridge job=%s device=%s operation=%s outcome=%s duration_ms=%.1f error=%s',job_id,device.id,operation,outcome,(perf_counter()-started)*1000,error_detail)
 
 
 async def consume_result(redis, device, job_id, result):

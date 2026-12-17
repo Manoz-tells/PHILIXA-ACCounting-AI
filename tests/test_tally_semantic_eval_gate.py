@@ -759,6 +759,33 @@ def test_all_26_mcp_read_tools_validated_and_display_codecs():
     )
     assert tb['rows'] == [['TimeNet', '384798.00']]
 
+    # Empty-column pruning drops all-blank ledger fields while preserving populated & fallback col 0
+    pruned = tally_mcp_reports.display(
+        {
+            'content': [{
+                'type': 'text',
+                'text': json.dumps({
+                    'rows': [
+                        {'NAME': 'Jaipur Mills', 'PARENT': 'Sundry Creditors', 'VATTINNUMBER': '', 'PAN': '', 'STATE': 'Rajasthan'},
+                        {'NAME': 'Ramesh Garment', 'PARENT': 'Sundry Creditors', 'VATTINNUMBER': None, 'PAN': '   ', 'STATE': 'Rajasthan'},
+                    ]
+                }),
+            }]
+        },
+        'get_ledgers',
+    )
+    assert pruned['columns'] == ['NAME', 'PARENT', 'STATE']
+    assert pruned['rows'] == [
+        ['Jaipur Mills', 'Sundry Creditors', 'Rajasthan'],
+        ['Ramesh Garment', 'Sundry Creditors', 'Rajasthan'],
+    ]
+
+    all_blank = tally_mcp_reports.display(
+        {'content': [{'type': 'text', 'text': json.dumps({'rows': [{'NAME': '', 'PAN': ''}]})}]},
+        'get_ledgers',
+    )
+    assert all_blank['columns'] == ['NAME']
+
 
 def test_all_51_mcp_write_tools_strictly_blocked(monkeypatch):
     assert len(tally_mcp.WRITE_TOOL_NAMES) == 51
@@ -971,4 +998,112 @@ def test_groq_prompt_token_budget_strictly_under_3000():
     est = groq_gateway.estimate(
         intent_router_model.payload('GST rate wise purchase breakup dikhao', {'today_date': '2026-12-15'})
     )
-    assert est < 3000, f'Groq token estimate {est} >= 3000'
+    assert est < 2900, f'Groq token estimate {est} >= 2900'
+
+
+PHASE2_MASTER_EVAL_CASES = [
+    (
+        'phase2_company_gst_setting',
+        'bhai mujhe meri setting bta gst Enable Goods and Services Tax (GST) wala on hei ya nhi hei',
+        CTX_BASE,
+        _w(
+            intent='analytics_query',
+            analytics=AnalyticsSpec(
+                op='query',
+                dataset='company_profile',
+                dimensions=['is_gst_on', 'gstin', 'state'],
+            ),
+        ),
+        'SELECT CASE WHEN w.is_gst_on IS TRUE',
+    ),
+    (
+        'phase2_ledger_state_fuzzy',
+        'ramesh garments ledger meeh konse state set kre rakha heii bhai',
+        CTX_BASE,
+        _w(
+            intent='analytics_query',
+            analytics=AnalyticsSpec(
+                op='query',
+                dataset='ledger_balances',
+                metrics=['closing_balance'],
+                dimensions=['party_name', 'state'],
+                parties=['ramesh garments'],
+            ),
+        ),
+        'l.state AS dim_state',
+    ),
+    (
+        'phase2_ledger_gstin',
+        'Jaipur Mills ka GSTIN kya hei',
+        CTX_BASE,
+        _w(
+            intent='analytics_query',
+            analytics=AnalyticsSpec(
+                op='query',
+                dataset='ledger_balances',
+                metrics=['closing_balance'],
+                dimensions=['party_name', 'gstin', 'state', 'gst_registration_type'],
+                parties=['Jaipur Mills'],
+            ),
+        ),
+        'l.gstin AS dim_gstin',
+    ),
+    (
+        'phase2_stock_hsn',
+        'Cotton Fabric ka HSN code btaa naaa bhai',
+        CTX_BASE,
+        _w(
+            intent='analytics_query',
+            analytics=AnalyticsSpec(
+                op='query',
+                dataset='stock_balances',
+                metrics=['closing_qty'],
+                dimensions=['item_name', 'hsn_code', 'gst_rate'],
+                items=['Cotton Fabric'],
+            ),
+        ),
+        's.hsn_code AS dim_hsn_code',
+    ),
+    (
+        'phase2_fixed_assets_group',
+        'FIX ASSET MAI KIYA KIYA HAI',
+        CTX_BASE,
+        _w(
+            intent='analytics_query',
+            analytics=AnalyticsSpec(
+                op='query',
+                dataset='ledger_balances',
+                metrics=['closing_balance'],
+                dimensions=['party_name'],
+                ledger_group='Fixed Assets',
+            ),
+        ),
+        "COALESCE(l.group_lineage, '') LIKE",
+    ),
+    (
+        'phase2_sundry_debtors_typo',
+        'sundry debetor',
+        CTX_BASE,
+        _w(
+            intent='analytics_query',
+            analytics=AnalyticsSpec(
+                op='query',
+                dataset='ledger_balances',
+                metrics=['closing_balance'],
+                dimensions=['party_name'],
+                ledger_group='Sundry Debtors',
+            ),
+        ),
+        "COALESCE(l.group_lineage, '') LIKE",
+    ),
+]
+
+
+@pytest.mark.parametrize('case_id,message,context,wire,expected_sql_substr', PHASE2_MASTER_EVAL_CASES)
+def test_phase2_master_metadata_eval_gate(case_id, message, context, wire, expected_sql_substr):
+    dec = intent_router_model.resolve(wire, context, message)
+    validate_evidence(dec, message, context)
+    assert dec.intent == 'analytics_query', case_id
+    q = compile_analytics_spec(dec.analytics)
+    sql, _, _, _ = compile_semantic_query(q, today_date='2026-12-15')
+    assert expected_sql_substr in sql, case_id

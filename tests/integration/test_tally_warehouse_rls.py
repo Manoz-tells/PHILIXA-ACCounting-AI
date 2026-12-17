@@ -23,6 +23,7 @@ from app.models.tally_warehouse import (
 from app.services.tally.tally_warehouse_sync import (
     analytics_session,
     reconcile_deleted_guids,
+    sync_warehouse_from_snapshot,
     upsert_warehouse_delta,
 )
 
@@ -209,6 +210,102 @@ async def _verify_warehouse_rls_isolation_idempotency_edit_and_delete():
             assert deleted["vouchers"] == 1
             vch_after = await db.scalar(select(FactTallyVoucher).where(FactTallyVoucher.company_id == comp_a))
             assert vch_after is not None and vch_after.is_deleted is True
+    finally:
+        async with AsyncSessionLocal() as cleanup_db:
+            await cleanup_db.execute(text("DELETE FROM organizations WHERE id IN (:a, :b)"), {"a": org_a, "b": org_b})
+            await cleanup_db.commit()
+
+
+def test_fuzzystrmatch_extension_and_snapshot_rls_enrichment():
+    asyncio.run(_verify_fuzzystrmatch_extension_and_snapshot_rls_enrichment())
+
+
+async def _verify_fuzzystrmatch_extension_and_snapshot_rls_enrichment():
+    tag = uuid.uuid4().hex[:8]
+    org_a = f"test_snap_a_{tag}"
+    org_b = f"test_snap_b_{tag}"
+    comp_a = uuid.uuid4().hex[:32]
+    comp_b = uuid.uuid4().hex[:32]
+
+    catalog_a = {
+        "non_gst": False,
+        "cost_centres_enabled": False,
+        "companies": [
+            '<COMPANY NAME="Co Snap A"><ISGSTON>Yes</ISGSTON><STATENAME>Haryana</STATENAME><COUNTRYNAME>India</COUNTRYNAME><BOOKSFROM>20260401</BOOKSFROM></COMPANY>'
+        ],
+        "tax_units": [
+            '<TAXUNIT NAME="Default Tax Unit"><STATENAME /><GSTREGNUMBER /></TAXUNIT>',
+            '<TAXUNIT NAME="Haryana Registration"><STATENAME>Haryana</STATENAME><GSTREGNUMBER>06ABCPE1234F1ZF</GSTREGNUMBER></TAXUNIT>',
+        ],
+        "groups": [
+            '<GROUP NAME="Fixed Assets"><PARENT>Primary</PARENT></GROUP>',
+            '<GROUP NAME="Machinery"><PARENT>Fixed Assets</PARENT></GROUP>',
+        ],
+        "stock_groups": [
+            '<STOCKGROUP NAME="Fabrics"><PARENT>Primary</PARENT><HSNDETAILS.LIST><HSNCODE>5208</HSNCODE></HSNDETAILS.LIST></STOCKGROUP>'
+        ],
+        "ledgers": [
+            '<LEDGER NAME="Lathe Machine"><GUID>snap-led-1</GUID><PARENT>Machinery</PARENT><STATENAME /><LEDGSTREGDETAILS.LIST><GSTREGISTRATIONTYPE>Regular</GSTREGISTRATIONTYPE><STATE>Haryana</STATE><GSTIN>06ABCPF1234G1ZC</GSTIN></LEDGSTREGDETAILS.LIST></LEDGER>'
+        ],
+        "items": [
+            '<STOCKITEM NAME="Cotton Fabric"><GUID>snap-item-1</GUID><PARENT>Fabrics</PARENT><BASEUNITS>mtr</BASEUNITS><CLOSINGBALANCE>400 mtr</CLOSINGBALANCE><HSNDETAILS.LIST><SRCOFHSNDETAILS>As per Company/Stock Group</SRCOFHSNDETAILS><HSNCODE /></HSNDETAILS.LIST></STOCKITEM>'
+        ],
+        "units": [],
+        "godowns": [],
+    }
+
+    async with AsyncSessionLocal() as db:
+        ext_name = await db.scalar(text("SELECT extname FROM pg_extension WHERE extname = 'fuzzystrmatch'"))
+        assert ext_name == "fuzzystrmatch"
+
+        db.add_all(
+            [
+                Organization(id=org_a, name=f"Snap Org A {tag}", slug=f"snap-a-{tag}"),
+                Organization(id=org_b, name=f"Snap Org B {tag}", slug=f"snap-b-{tag}"),
+            ]
+        )
+        await db.flush()
+        db.add_all(
+            [
+                TallyReadCompany(
+                    id=comp_a, organization_id=org_a, device_id=None, identity=f"id-sa-{tag}", name="Co Snap A", enabled=True
+                ),
+                TallyReadCompany(
+                    id=comp_b, organization_id=org_b, device_id=None, identity=f"id-sb-{tag}", name="Co Snap B", enabled=True
+                ),
+            ]
+        )
+        await db.commit()
+
+    try:
+        async with AsyncSessionLocal() as db:
+            counts = await sync_warehouse_from_snapshot(db, org_a, comp_a, "Co Snap A", catalog_a, commit=True)
+            assert counts["ledgers"] == 1
+            assert counts["stock_items"] == 1
+
+        async with analytics_session(org_a, comp_a) as ro_a:
+            wm = await ro_a.scalar(select(TallySyncWatermark))
+            assert wm is not None
+            assert wm.is_gst_on is True
+            assert wm.company_gstin == "06ABCPE1234F1ZF"
+            assert wm.company_state == "Haryana"
+            assert wm.masters_synced_at is not None
+            assert wm.last_synced_at is None  # Never falsely mark transactions synced on master-only snapshot!
+
+            led = await ro_a.scalar(select(DimTallyLedger))
+            assert led is not None
+            assert led.state == "Haryana"
+            assert led.gst_registration_type == "Regular"
+            assert "|fixed assets|" in (led.group_lineage or "")
+
+            itm = await ro_a.scalar(select(DimTallyStockItem))
+            assert itm is not None
+            assert itm.hsn_code == "5208"
+            assert itm.hsn_source == "stock_group"
+
+        async with analytics_session(org_b, comp_b) as ro_b:
+            assert await ro_b.scalar(select(TallySyncWatermark)) is None
+            assert await ro_b.scalar(select(DimTallyLedger)) is None
     finally:
         async with AsyncSessionLocal() as cleanup_db:
             await cleanup_db.execute(text("DELETE FROM organizations WHERE id IN (:a, :b)"), {"a": org_a, "b": org_b})

@@ -37,11 +37,12 @@ class ReportDate(BaseModel):
 class AnalyticsSpec(BaseModel):
     model_config = ConfigDict(extra='forbid')
     op: Literal['query', 'patch'] = 'query'
-    dataset: Literal['purchase_items', 'sales_items', 'vouchers', 'ledger_balances', 'stock_balances', 'bills_outstanding'] | None = None
+    dataset: Literal['purchase_items', 'sales_items', 'vouchers', 'ledger_balances', 'stock_balances', 'bills_outstanding', 'company_profile'] | None = None
     metrics: list[Literal['total_spend', 'total_sales', 'total_amount', 'total_qty', 'avg_rate', 'total_discount', 'voucher_count', 'net_tax_amount', 'closing_balance', 'closing_qty', 'closing_value', 'overdue_amount']] = Field(default_factory=list, max_length=6)
-    dimensions: list[Literal['item_name', 'party_name', 'voucher_type', 'voucher_date', 'month', 'gst_rate', 'ledger_group', 'parent_group', 'hsn_code', 'bill_ref', 'unit']] = Field(default_factory=list, max_length=4)
+    dimensions: list[Literal['item_name', 'party_name', 'voucher_type', 'voucher_date', 'month', 'gst_rate', 'ledger_group', 'parent_group', 'hsn_code', 'bill_ref', 'unit', 'gstin', 'state', 'gst_registration_type', 'is_gst_on', 'books_from']] = Field(default_factory=list, max_length=4)
     parties: list[str] = Field(default_factory=list, max_length=10)
     items: list[str] = Field(default_factory=list, max_length=10)
+    ledger_group: str | None = Field(default=None, max_length=120)
     party_role: Literal['supplier', 'customer'] | None = None
     order_by: str | None = Field(default=None, max_length=40)
     order_dir: Literal['asc', 'desc'] | None = None
@@ -284,6 +285,28 @@ def _term_in_message(term: str, message: str) -> bool:
     return True
 
 
+def _group_in_message(group_term: str, message: str) -> bool:
+    if _term_in_message(group_term, message):
+        return True
+    g_words = re.findall(r'[a-z0-9]+', group_term.casefold())
+    m_words = re.findall(r'[a-z0-9]+', message.casefold())
+    if not g_words or not m_words:
+        return False
+    for gw in g_words:
+        if len(gw) < 3:
+            continue
+        if any(
+            len(mw) >= 3
+            and (
+                mw[:3] == gw[:3]
+                or difflib.SequenceMatcher(None, gw, mw).ratio() >= 0.60
+            )
+            for mw in m_words
+        ):
+            return True
+    return False
+
+
 def validate_evidence(decision, message, context):
     if decision.handler=='domain_document' or (decision.intent in ('bill_processing','master_creation') and decision.target_draft_id):
         candidates=[d for source in context.get('attachment_index',[]) for d in source.get('drafts',[])]
@@ -318,6 +341,10 @@ def validate_evidence(decision, message, context):
         for term in (*decision.analytics.parties, *decision.analytics.items):
             if term and not (_term_in_message(term, message) or term.casefold() in prior_terms):
                 raise ValueError('Analytics entity lacks message evidence')
+        if decision.analytics.ledger_group:
+            lg = decision.analytics.ledger_group
+            if not (_group_in_message(lg, message) or lg.casefold() in prior_terms):
+                raise ValueError('Analytics group lacks message evidence')
     if decision.explicit_fields:
         grounded(message,MessageFields(updates=decision.explicit_fields,unsupported_reason=None))
     dates = validate_report_dates(message, decision.report_dates, today=context.get('today_date'))

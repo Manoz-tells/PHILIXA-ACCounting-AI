@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from fastapi import HTTPException
 from app.core.redis import get_redis_client
@@ -12,6 +13,9 @@ from app.services.tally.tally_bridge import request_job
 from app.services.tally.tally_connector import TallyError
 from app.services.tally.tally_mcp import validate_arguments, PIN
 from app.services.tally.tally_mcp_reports import report_catalog, dates, display, LABELS
+
+
+logger = logging.getLogger(__name__)
 
 
 def _mcp_cache_key(org_id: str, company_id: str, tool: str, arguments: dict, m_alter: int, v_alter: int) -> str:
@@ -129,7 +133,8 @@ async def read_report(db, principal, parsed):
     try:
         data=await request_job(device,'mcp_read',company=company.name,identity=company.identity,
                                tool=parsed.mcp_tool,arguments=arguments)
-    except TallyError:
+    except TallyError as exc:
+        logger.warning('tally_mcp_read_failed company=%s tool=%s reason=%s', company.id, parsed.mcp_tool, str(exc)[:200])
         return {'response':'MCP report unavailable; no live result verified.', 'capability':'unavailable'}
     await _assert_live_actor_authorized(db, principal, parsed, company, device, original)
     if not isinstance(data,dict) or any(data.get(k)!=v for k,v in

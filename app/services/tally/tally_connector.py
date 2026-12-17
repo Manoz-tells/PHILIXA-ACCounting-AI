@@ -234,12 +234,19 @@ def build_alter_collection_xml(kind, company, min_alter_id=0, *, as_of=None, gui
             tag(collection, 'FILTER', 'PhilixaAlterFilter')
             tag(message, 'SYSTEM', f'$AlterID > {min_alter_id}', TYPE='Formulae', NAME='PhilixaAlterFilter')
         if kind == 'Ledger':
-            for method in ('*', 'AlterID', 'MasterID', 'ClosingBalance', 'PartyGSTIN', 'LedStateName', 'PriorStateName'):
+            for method in (
+                '*', 'AlterID', 'MasterID', 'ClosingBalance',
+                'PartyGSTIN', 'LedStateName', 'PriorStateName',
+                'LedGSTRegDetails.*', 'LedMailingDetails.*',
+            ):
                 tag(collection, 'NATIVEMETHOD', method)
             for comp in (
                 ('PhilixaMasterID', '$MasterID'),
                 ('PhilixaAlterID', '$AlterID'),
                 ('PhilixaClosingBal', '$$Number:$ClosingBalance'),
+                ('PhilixaLedgerGSTIN', 'if $$IsEmpty:$PartyGSTIN then $LedGSTRegDetails[Last].GSTIN else $PartyGSTIN'),
+                ('PhilixaLedgerGSTType', 'if $$IsEmpty:$GSTRegistrationType then $LedGSTRegDetails[Last].GSTREGISTRATIONTYPE else $GSTRegistrationType'),
+                ('PhilixaLedgerState', 'if $$IsEmpty:$LedStateName then (if $$IsEmpty:$LedGSTRegDetails[Last].STATE then $LedMailingDetails[Last].STATE else $LedGSTRegDetails[Last].STATE) else $LedStateName'),
             ):
                 tag(collection, 'COMPUTE', f'{comp[0]} : {comp[1]}')
                 tag(collection, 'NATIVEMETHOD', comp[0])
@@ -251,6 +258,8 @@ def build_alter_collection_xml(kind, company, min_alter_id=0, *, as_of=None, gui
                 ('PhilixaAlterID', '$AlterID'),
                 ('PhilixaClosingQty', '$$Number:$ClosingBalance'),
                 ('PhilixaClosingValue', '$$Number:$ClosingValue'),
+                ('PhilixaEffectiveHSN', '$$GetInfoFromHierarchy:$Name:"StockItem":"HSNCode":##SVCurrentDate:"GST":0'),
+                ('PhilixaEffectiveRate', '$$GetInfoFromHierarchy:$Name:"StockItem":"GSTRate":##SVCurrentDate:"GST":0'),
             ):
                 tag(collection, 'COMPUTE', f'{comp[0]} : {comp[1]}')
                 tag(collection, 'NATIVEMETHOD', comp[0])

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import (
     BigInteger,
@@ -11,6 +12,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    JSON,
     Numeric,
     String,
     Text,
@@ -44,6 +46,13 @@ class TallySyncWatermark(Base):
     last_voucher_alter_id: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
     last_reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    masters_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_gst_on: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    company_gstin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    company_state: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    company_country: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    books_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    gst_registrations: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="idle", server_default="idle", nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -63,7 +72,9 @@ class DimTallyLedger(Base):
     alter_id: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0", nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     parent_group: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    group_lineage: Mapped[str | None] = mapped_column(Text, nullable=True)
     gstin: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    gst_registration_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     state: Mapped[str | None] = mapped_column(String(100), nullable=True)
     closing_balance: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), default=Decimal("0.00"), server_default="0", nullable=False
@@ -99,6 +110,7 @@ class DimTallyStockItem(Base):
     base_unit: Mapped[str | None] = mapped_column(String(64), nullable=True)
     hsn_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     gst_rate: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    hsn_source: Mapped[str | None] = mapped_column(String(64), nullable=True)
     closing_qty: Mapped[Decimal] = mapped_column(Numeric(18, 4), default=Decimal("0"), server_default="0", nullable=False)
     closing_value: Mapped[Decimal] = mapped_column(
         Numeric(18, 2), default=Decimal("0.00"), server_default="0", nullable=False

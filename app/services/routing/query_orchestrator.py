@@ -24,17 +24,19 @@ from app.services.tally.semantic_query import (
     SemanticQuery,
     apply_query_patch,
     execute_semantic_query,
+    get_nearest_voucher_dates,
     resolve_query_dates,
 )
 from app.services.tally.supplier_purchase_read import _fmt_inr
 
 ANALYTICS_SYSTEM = """Compile CURRENT Tally accounting question into SemanticQuery JSON (or QueryPatch if follow-up to prior_query). Never write SQL or compute calendar dates.
 Datasets & rules:
+- company_profile: company GST setting (`is_gst_on`), GSTIN (`gstin`), state (`state`), books_from (`books_from`); metric `voucher_count`.
 - purchase_items: historical purchases (`total_spend`,`total_qty`,`avg_rate`,`total_discount`,`voucher_count`,`net_tax_amount`); dims (`item_name`,`party_name`,`month`,`gst_rate`,`hsn_code`,`parent_group`,`unit`).
 - sales_items: historical sales (`total_sales`,`total_qty`,`avg_rate`,`total_discount`,`voucher_count`,`net_tax_amount`); same dims.
 - vouchers: voucher headers (`total_amount`,`total_spend`,`total_sales`,`voucher_count`); dims (`party_name`,`voucher_type`,`month`). Use for voucher-type summaries or overall voucher counts/totals.
-- ledger_balances: ledger master balances (`closing_balance`,`voucher_count`); dims (`party_name`,`parent_group`,`ledger_group`); filters (`party_name`,`parent_group`,`ledger_group`,`is_supplier`='true',`is_customer`='true'). Use "suppliers" -> is_supplier='true', "customers" -> is_customer='true'.
-- stock_balances: current closing stock & valuation (`closing_qty`,`closing_value`,`voucher_count`); dims (`item_name`,`parent_group`,`hsn_code`,`gst_rate`,`unit`).
+- ledger_balances: ledger master balances & GST metadata (`closing_balance`,`voucher_count`); dims (`party_name`,`parent_group`,`ledger_group`,`gstin`,`state`,`gst_registration_type`); filters (`party_name`,`parent_group`,`ledger_group`,`gstin`,`state`,`is_supplier`='true',`is_customer`='true'). Use "suppliers" -> is_supplier='true', "customers" -> is_customer='true', group queries (e.g. Fixed Assets, Sundry Debtors) -> ledger_group filter.
+- stock_balances: current closing stock, valuation, HSN & GST rate (`closing_qty`,`closing_value`,`voucher_count`); dims (`item_name`,`parent_group`,`hsn_code`,`gst_rate`,`unit`).
 - bills_outstanding: bill-wise ledger refs (`total_amount`,`overdue_amount`,`voucher_count`); dims (`party_name`,`bill_ref`,`ledger_group`,`month`).
 Follow-ups: If prior_query is present and current message modifies time/filter/limit/metric/dimension of prior_query (e.g. "Aur pichhle mahine?", "Ab sirf TimeNet ka"), return action='patch' with patch only.
 Time ranges: Always set time_period (or set_time_period) with exact verbatim quote from message; never invent ISO dates for relative words ("pichhle mahine", "is saal"). If no date range asked, leave time_period=null, from_date=null, to_date=null.
@@ -214,6 +216,11 @@ _DIM_LABELS: dict[str, str] = {
     "hsn_code": "HSN",
     "bill_ref": "Bill Ref",
     "unit": "Unit",
+    "gstin": "GSTIN",
+    "state": "State",
+    "gst_registration_type": "GST Reg Type",
+    "is_gst_on": "GST Enabled",
+    "books_from": "Books From",
 }
 
 _DATASET_TITLES: dict[str, str] = {
@@ -223,6 +230,7 @@ _DATASET_TITLES: dict[str, str] = {
     "ledger_balances": "Ledger Balances",
     "stock_balances": "Stock Valuation & Balances",
     "bills_outstanding": "Bills & Receivables/Payables",
+    "company_profile": "Company GST Profile",
 }
 
 
@@ -261,13 +269,34 @@ def _format_analytics_response(
     primary_m = query.order_by if (query.order_by in metrics) else metrics[0]
     period_str = f"{query.from_date} to {query.to_date}" if query.from_date and query.to_date else None
 
+    resolutions = exec_result.get("entity_resolutions") or []
+    match_notes = [
+        f'"{er["query"]}" -> "{er["matched"]}"'
+        for er in resolutions
+        if er.get("query") and er.get("matched") and str(er["query"]).casefold() != str(er["matched"]).casefold()
+    ]
+    match_prefix = f"Matched ({', '.join(match_notes)}): " if match_notes else ""
+
     if not rows:
         period_note = f" ({period_str})" if period_str else ""
         headline = f"**{company_name}** mein is query/period{period_note} ke liye koi matching Tally record nahi mila."
+    elif query.dataset == "company_profile":
+        r0 = rows[0]
+        parts = []
+        if "is_gst_on" in r0:
+            parts.append(f"GST Enabled: **{r0.get('is_gst_on') or 'Unknown'}**")
+        if r0.get("gstin"):
+            parts.append(f"Company GSTIN: **{r0['gstin']}**")
+        if r0.get("state"):
+            parts.append(f"State: **{r0['state']}**")
+        if r0.get("books_from"):
+            parts.append(f"Books From: **{r0['books_from']}**")
+        headline = f"**{company_name}** — " + (" · ".join(parts) if parts else "Profile loaded") + "."
     elif not dims:
         parts = [f"**{_METRIC_LABELS.get(m, m)}**: **{_format_cell(m, rows[0][m], True)}**" for m in metrics]
-        headline = f"**{company_name}** — " + " · ".join(parts)
+        headline = f"**{company_name}** — {match_prefix}" + " · ".join(parts)
     else:
+        meta_dims = {"gstin", "state", "gst_registration_type", "hsn_code", "gst_rate"}
         top = rows[0]
         if query.order_by == "voucher_date" and "voucher_date" in dims:
             when = top.get("voucher_date") or "N/A"
@@ -277,7 +306,18 @@ def _format_analytics_response(
             if primary_m in QTY_METRICS and top.get("unit"):
                 top_val = f"{top_val} {top['unit']}"
             tag_lbl = "Earliest" if query.order_dir == "asc" else "Latest"
-            headline = f"**{company_name}** — {tag_lbl} (**{when}**): **{subject}** (**{top_val}**)."
+            headline = f"**{company_name}** — {match_prefix}{tag_lbl} (**{when}**): **{subject}** (**{top_val}**)."
+        elif any(d in meta_dims for d in dims) and query.dataset in ("ledger_balances", "stock_balances") and len(rows) <= 5:
+            item_summaries: list[str] = []
+            flt_label = next(
+                (f.value for f in query.filters if f.field in ("party_name", "item_name") and f.value),
+                None,
+            )
+            for r in rows:
+                lbl = r.get("party_name") or r.get("item_name") or flt_label or "Record"
+                attrs = [f"{_DIM_LABELS.get(d, d)}: **{r.get(d) or 'N/A'}**" for d in dims if d in meta_dims]
+                item_summaries.append(f"**{lbl}** (" + ", ".join(attrs) + ")")
+            headline = f"**{company_name}** — {match_prefix}" + " | ".join(item_summaries) + "."
         else:
             label_dim = dims[0]
             top_label = _format_cell(label_dim, top.get(label_dim), False)
@@ -290,17 +330,21 @@ def _format_analytics_response(
             elif mixed_unit and primary_m in QTY_METRICS:
                 extra = " · Alag-alag units ko alag rakha gaya hai (unit-wise breakdown neeche hai)"
             period_tag = f" ({period_str})" if period_str else ""
-            headline = f"**{company_name}**{period_tag} — Top **{top_label}**: **{top_val}**{extra}."
+            headline = f"**{company_name}**{period_tag} — {match_prefix}Top **{top_label}**: **{top_val}**{extra}."
 
-    headers = [_DIM_LABELS.get(d, d) for d in dims] + [_METRIC_LABELS.get(m, m) for m in metrics]
-    table_rows: list[list[str]] = []
-    for row in rows:
-        trow = [_format_cell(d, row.get(d), False) for d in dims] + [
-            _format_cell(m, row.get(m), True) for m in metrics
+    if query.dataset == "company_profile":
+        headers = [_DIM_LABELS.get(d, d) for d in dims]
+        table_rows = [[_format_cell(d, row.get(d), False) for d in dims] for row in rows]
+    else:
+        headers = [_DIM_LABELS.get(d, d) for d in dims] + [_METRIC_LABELS.get(m, m) for m in metrics]
+        table_rows = [
+            [_format_cell(d, row.get(d), False) for d in dims] + [_format_cell(m, row.get(m), True) for m in metrics]
+            for row in rows
         ]
-        table_rows.append(trow)
 
     note_parts: list[str] = []
+    if match_notes:
+        note_parts.append("Matched masters: " + ", ".join(match_notes) + ".")
     if mixed_unit:
         note_parts.append("Alag units (e.g. bags vs Nos) ko kabhi mix/add nahi kiya gaya.")
     if any(r.get("gst_rate") is None for r in rows) and "gst_rate" in dims:
@@ -329,6 +373,7 @@ _DEFAULT_DATASET_METRICS: dict[str, list[str]] = {
     "ledger_balances": ["closing_balance"],
     "stock_balances": ["closing_value", "closing_qty"],
     "bills_outstanding": ["total_amount", "overdue_amount"],
+    "company_profile": ["voucher_count"],
 }
 
 
@@ -342,6 +387,8 @@ def _spec_filters(spec: AnalyticsSpec) -> list[SemanticFilter]:
         out.append(SemanticFilter(field="item_name", op="eq", value=spec.items[0]))
     elif len(spec.items) > 1:
         out.append(SemanticFilter(field="item_name", op="in", values=list(spec.items)))
+    if spec.ledger_group:
+        out.append(SemanticFilter(field="ledger_group", op="eq", value=spec.ledger_group))
     if spec.party_role == "supplier":
         out.append(SemanticFilter(field="is_supplier", op="eq", value="true"))
     elif spec.party_role == "customer":
@@ -389,11 +436,23 @@ def compile_analytics_spec(
         return patched
 
     dataset = spec.dataset or "purchase_items"
+    if dataset == "company_profile" and (spec.parties or spec.ledger_group):
+        dataset = "ledger_balances"
     ds_spec = DATASET_SPECS[dataset]
     metrics = [m for m in spec.metrics if m in ds_spec["metrics"]]
     if not metrics:
         metrics = list(_DEFAULT_DATASET_METRICS[dataset])
     dimensions = [d for d in spec.dimensions if d in ds_spec["dimensions"]]
+    if dataset == "company_profile" and not dimensions:
+        dimensions = ["is_gst_on", "gstin", "state", "books_from"]
+    elif dataset == "ledger_balances":
+        if spec.ledger_group and not dimensions:
+            dimensions = ["party_name"]
+        elif any(d in ("gstin", "state", "gst_registration_type") for d in dimensions) and "party_name" not in dimensions and len(dimensions) < 4:
+            dimensions = ["party_name", *dimensions]
+    elif dataset == "stock_balances":
+        if any(d in ("hsn_code", "gst_rate") for d in dimensions) and "item_name" not in dimensions and len(dimensions) < 4:
+            dimensions = ["item_name", *dimensions]
     filters = [f for f in new_filters if f.field in ds_spec["filters"]]
     order_by = spec.order_by if (spec.order_by in set(metrics) | set(dimensions)) else metrics[0]
     order_dir = spec.order_dir or "desc"
@@ -485,6 +544,61 @@ async def run_analytics_query(
                 to_date=planned_query.to_date,
                 ranking=ranking,
             )
+            if fallback.get("data_source") == "unavailable" and planned_query.order_by == "voucher_date":
+                from datetime import date as _date, datetime as _dt, timedelta as _td
+                from zoneinfo import ZoneInfo as _ZI
+                from app.services.routing.business_command_service import ParsedCommand
+                from app.services.tally.tally_mcp_service import read_report
+
+                end_d = _date.fromisoformat(planned_query.to_date) if planned_query.to_date else _dt.now(_ZI("Asia/Kolkata")).date()
+                start_d = _date.fromisoformat(planned_query.from_date) if planned_query.from_date else (end_d - _td(days=180))
+                mcp_res = await read_report(
+                    db,
+                    principal,
+                    ParsedCommand(
+                        intent="mcp_read",
+                        company_id=company.id,
+                        company_scope="named",
+                        mcp_tool="get_vouchers",
+                        mcp_arguments={
+                            "from": start_d.strftime("%d-%m-%Y"),
+                            "to": end_d.strftime("%d-%m-%Y"),
+                            "voucherType": "Purchase",
+                        },
+                    ),
+                )
+                view = mcp_res.get("mcp_report") or {}
+                m_cols = view.get("columns") or []
+                m_rows = view.get("rows") or []
+                if mcp_res.get("capability") == "read_result" and m_rows and m_cols:
+                    def _parse_row_date(row_vals: list[Any]) -> str:
+                        col_map = {str(c).strip().upper(): str(v).strip() for c, v in zip(m_cols, row_vals)}
+                        raw_d = col_map.get("DATE") or next((str(v).strip() for k, v in zip(m_cols, row_vals) if "DATE" in str(k).upper()), "")
+                        for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d-%b-%y", "%d-%b-%Y", "%Y%m%d"):
+                            try:
+                                return _dt.strptime(raw_d, fmt).date().isoformat()
+                            except ValueError:
+                                continue
+                        return raw_d
+
+                    sorted_rows = sorted(m_rows, key=_parse_row_date, reverse=(planned_query.order_dir != "asc"))
+                    top_r = sorted_rows[0]
+                    top_map = {str(c).strip(): str(v).strip() for c, v in zip(m_cols, top_r) if str(v).strip()}
+                    party_val = top_map.get("PARTYLEDGERNAME") or top_map.get("Party") or top_map.get("PARTYNAME") or "Purchase entry"
+                    date_val = _parse_row_date(top_r) or "N/A"
+                    amt_val = top_map.get("AMOUNT") or top_map.get("TOTAL") or ""
+                    tag_lbl = "Earliest" if planned_query.order_dir == "asc" else "Latest"
+                    amt_note = f" (**{amt_val}**)" if amt_val else ""
+                    return {
+                        **mcp_res,
+                        "response": f"**{company.name}** — {tag_lbl} live Purchase voucher (**{date_val}**): **{party_val}**{amt_note}.",
+                        "mcp_report": {**view, "rows": sorted_rows[:25]},
+                        "period": {"from_date": start_d.isoformat(), "to_date": end_d.isoformat()},
+                        "data_source": "live_mcp_fallback",
+                        "status": "completed",
+                        "response_kind": "domain_read",
+                        "can_resume": False,
+                    }
             return {
                 **fallback,
                 "status": fallback.get("status")
@@ -513,6 +627,30 @@ async def run_analytics_query(
 
     resolved_query = SemanticQuery.model_validate(exec_result["query"])
     headline, report_payload = _format_analytics_response(company.name, resolved_query, exec_result)
+
+    if (
+        resolved_query.dataset in ("vouchers", "purchase_items", "sales_items")
+        and not exec_result.get("rows")
+        and resolved_query.from_date
+        and resolved_query.from_date == resolved_query.to_date
+    ):
+        try:
+            hint_info = await get_nearest_voucher_dates(principal.organization_id, company.id, resolved_query.from_date)
+            if hint_info:
+                hint_parts = []
+                if hint_info.get("inactive_on_day"):
+                    hint_parts.append(f"Is date par {hint_info['inactive_on_day']} Optional/Cancelled voucher hai")
+                near = [d for d in (hint_info.get("prev_date"), hint_info.get("next_date")) if d]
+                if near:
+                    hint_parts.append("Sabse nazdeek posted voucher dates: " + ", ".join(near))
+                if hint_parts:
+                    hint_txt = " · ".join(hint_parts) + "."
+                    headline = f"{headline} {hint_txt}"
+                    report_payload["note"] = (
+                        f"{report_payload['note']} {hint_txt}" if report_payload.get("note") else hint_txt
+                    )
+        except Exception:
+            pass
 
     return {
         "response": headline,

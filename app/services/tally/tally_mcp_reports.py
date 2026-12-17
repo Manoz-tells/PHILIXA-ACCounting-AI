@@ -137,6 +137,9 @@ def display(result, tool):
     for row in rows[:2000]:flattened.append(flatten(row))
     columns=list(dict.fromkeys(k for row in flattened for k in row))
     if len(columns)>100:raise TallyError('Report shape too wide; use a narrower period.')
+    if flattened:
+        non_empty=[c for c in columns if any(str(row.get(c,'')).strip()!='' for row in flattened)]
+        columns=non_empty or columns[:1]
     return {'title':LABELS[tool], 'columns':columns,
             'rows':[[row.get(c,'') for c in columns] for row in flattened],
             'total_rows':len(rows), 'truncated':len(rows)>2000,

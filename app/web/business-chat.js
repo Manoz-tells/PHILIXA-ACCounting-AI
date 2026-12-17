@@ -625,7 +625,11 @@
       }
     } catch (error) {
       if (id === epoch) {
-        const message=error.message || 'AI se jawab nahi aa paya. Dobara try karein.';
+        const rawErr = error?.message || '';
+        const isNetErr = /^Failed to fetch|NetworkError|Load failed/i.test(rawErr);
+        const message = isNetErr
+          ? 'Server ya network connection temporarily interrupt ho gaya. Dobara try karein.'
+          : (rawErr || 'AI se jawab nahi aa paya. Dobara try karein.');
         const node=inlineNode||addMessage(message,'assistant');
         if(inlineNode){setMessageText(node, message, 'assistant');node.querySelectorAll('.business-tools').forEach(tool=>tool.remove());if(node.chatRecord)node.chatRecord.text=message;}
         if(agentTask){
@@ -640,6 +644,11 @@
           }catch{/* retain current task identity even if status transport fails */
             renderTools(node,{...agentTask,response:message},text);
           }
+        } else {
+          const retryWrap = document.createElement('div');
+          retryWrap.className = 'business-tools';
+          toolButton(retryWrap, 'Retry message', () => submit(text, spoken, command));
+          node.append(retryWrap);
         }
         input.value = text; status.textContent = 'Message dobara bhej sakte hain.';
       }

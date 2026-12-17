@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timedelta
 import difflib
 from decimal import Decimal, InvalidOperation
+import logging
 import re
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,9 @@ from app.services.tally.tally_purchase_history import (
 )
 from app.services.tally.tally_supplier_codec import supplier_rows
 from app.services.tally.tally_sync_protocol import deserialize_catalog
+
+
+logger = logging.getLogger(__name__)
 
 
 _MAX_LIVE_SUPPLIERS = 25
@@ -859,6 +863,7 @@ async def read(db, principal, company_id, supplier=None, from_date=None, to_date
                     if fresh_item is None or master_fingerprint(fresh_item) != master_fingerprint(item):
                         raise TallyError('Masters changed during history read')
     except (TallyError, TimeoutError, ValueError, KeyError, TypeError, InvalidOperation) as exc:
+        logger.warning('supplier_purchase_read_failed company=%s err_type=%s reason=%s', company_id, type(exc).__name__, str(exc)[:200])
         if not isinstance(exc, _LiveEvidenceError) and not live_protocol_started and company is not None and hasattr(db, 'scalars'):
             await drafts.company_for(db, principal, company_id)
             resolved_sup_name = name(targets[0]) if len(targets) == 1 and supplier is not None else None

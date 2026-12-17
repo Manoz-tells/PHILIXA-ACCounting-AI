@@ -94,6 +94,22 @@ async def publish_snapshot(db,company,data):
         for key,val in data.items():setattr(snapshot,key,val)
     else:db.add(TallySnapshot(company_id=company.id,**data))
     company.refresh_requested=False
+    if getattr(company,'organization_id',None) and isinstance(data.get('catalog'),dict):
+        try:
+            from app.services.tally.tally_warehouse_sync import sync_warehouse_from_snapshot
+            async with db.begin_nested():
+                await db.flush()
+                await sync_warehouse_from_snapshot(
+                    db,
+                    company.organization_id,
+                    company.id,
+                    company.name,
+                    data['catalog'],
+                    snapshot_items=data.get('items'),
+                    commit=False,
+                )
+        except Exception as exc:
+            logger.warning('publish_snapshot_warehouse_enrich_failed company=%s err_type=%s', company.id, type(exc).__name__)
 
 async def refresh_company(db, company):
     async with company_lock(company.id) as locked:

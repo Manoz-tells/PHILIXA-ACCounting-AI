@@ -14,11 +14,11 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.tally import TallyReadCompany
+from app.models.tally import TallyReadCompany, TallySnapshot
 from app.models.tally_warehouse import (
     DimTallyLedger,
     DimTallyStockItem,
@@ -210,6 +210,17 @@ def build_group_ancestry(group_nodes: list[Any]) -> dict[str, set[str]]:
     return ancestry
 
 
+def _format_group_lineage(parent_group: str | None, group_ancestry: dict[str, set[str]]) -> str | None:
+    if not parent_group or not parent_group.strip():
+        return None
+    p_key = parent_group.strip().casefold()
+    lineage = {p_key} | group_ancestry.get(p_key, set())
+    clean = sorted(part.strip() for part in lineage if part and part.strip())
+    if not clean:
+        return None
+    return "|" + "|".join(clean) + "|"
+
+
 def _classify_party_group(parent_group: str | None, group_ancestry: dict[str, set[str]]) -> tuple[bool, bool]:
     if not parent_group:
         return False, False
@@ -219,15 +230,44 @@ def _classify_party_group(parent_group: str | None, group_ancestry: dict[str, se
 
 
 def _extract_ledger_gstin(node: Any) -> str | None:
-    direct = value(node, "PARTYGSTIN") or value(node, "GSTIN")
+    direct = value(node, "PHILIXALEDGERGSTIN") or value(node, "PARTYGSTIN") or value(node, "GSTIN")
     if direct:
-        return direct[:32]
+        return direct.strip()[:32]
     reg_entries = node.findall("LEDGSTREGDETAILS.LIST")
-    if reg_entries:
-        gstin = value(reg_entries[-1], "GSTIN")
+    for entry in reversed(reg_entries):
+        gstin = value(entry, "GSTIN")
         if gstin:
-            return gstin[:32]
+            return gstin.strip()[:32]
     return None
+
+
+def _extract_ledger_state(node: Any) -> str | None:
+    direct = (
+        value(node, "PHILIXALEDGERSTATE")
+        or value(node, "LEDSTATENAME")
+        or value(node, "PRIORSTATENAME")
+        or value(node, "STATENAME")
+    )
+    if direct:
+        return direct.strip()[:100]
+    for list_tag, child_tag in (("LEDGSTREGDETAILS.LIST", "STATE"), ("LEDMAILINGDETAILS.LIST", "STATE")):
+        for entry in reversed(node.findall(list_tag)):
+            st = value(entry, child_tag)
+            if st:
+                return st.strip()[:100]
+    return None
+
+
+def _extract_ledger_gst_reg_type(node: Any) -> str | None:
+    direct_comp = value(node, "PHILIXALEDGERGSTTYPE")
+    if direct_comp:
+        return direct_comp.strip()[:64]
+    for entry in reversed(node.findall("LEDGSTREGDETAILS.LIST")):
+        reg = value(entry, "GSTREGISTRATIONTYPE")
+        if reg:
+            return reg.strip()[:64]
+    direct = value(node, "GSTREGISTRATIONTYPE")
+    return direct.strip()[:64] if direct else None
 
 
 def normalize_ledger_xml(node: Any, group_ancestry: dict[str, set[str]] | None = None) -> dict[str, Any] | None:
@@ -236,7 +276,8 @@ def normalize_ledger_xml(node: Any, group_ancestry: dict[str, set[str]] | None =
     if not guid or not ledger_name:
         return None
     parent_group = value(node, "PARENT").strip() or None
-    is_supplier, is_customer = _classify_party_group(parent_group, group_ancestry or {})
+    ancestry = group_ancestry or {}
+    is_supplier, is_customer = _classify_party_group(parent_group, ancestry)
     raw_bal = value(node, "PHILIXACLOSINGBAL") or value(node, "CLOSINGBALANCE")
     bal_match = _NUM_RE.search(raw_bal.replace(",", "")) if raw_bal else None
     closing_bal = (
@@ -250,8 +291,10 @@ def normalize_ledger_xml(node: Any, group_ancestry: dict[str, set[str]] | None =
         "alter_id": _node_int(node, "PHILIXAALTERID", "ALTERID", default=0),
         "name": ledger_name[:255],
         "parent_group": parent_group[:255] if parent_group else None,
+        "group_lineage": _format_group_lineage(parent_group, ancestry),
         "gstin": _extract_ledger_gstin(node),
-        "state": (value(node, "LEDSTATENAME") or value(node, "PRIORSTATENAME") or None),
+        "gst_registration_type": _extract_ledger_gst_reg_type(node),
+        "state": _extract_ledger_state(node),
         "closing_balance": str(closing_bal),
         "is_supplier": is_supplier,
         "is_customer": is_customer,
@@ -287,32 +330,97 @@ def _extract_rate_details_gst(container: Any) -> Decimal | None:
 
 def _extract_item_hsn_gst(node: Any) -> tuple[str | None, Decimal | None]:
     hsn: str | None = None
-    hsn_nodes = node.findall("HSNDETAILS.LIST")
-    for hn in reversed(hsn_nodes):
-        code = value(hn, "HSNCODE") or value(hn, "HSN")
-        if code:
-            hsn = code[:32]
-            break
+    eff_hsn = value(node, "PHILIXAEFFECTIVEHSN")
+    if eff_hsn:
+        hsn = eff_hsn.strip()[:32]
+
+    if not hsn:
+        hsn_nodes = node.findall("HSNDETAILS.LIST")
+        for hn in reversed(hsn_nodes):
+            code = value(hn, "HSNCODE") or value(hn, "HSN")
+            if code:
+                hsn = code.strip()[:32]
+                break
 
     gst_rate: Decimal | None = None
+    eff_rate_raw = value(node, "PHILIXAEFFECTIVERATE")
+    if eff_rate_raw:
+        eff_rate = _parse_decimal_safe(eff_rate_raw, Decimal("-1"))
+        if eff_rate >= 0:
+            gst_rate = eff_rate.quantize(Decimal("0.01"))
+
     gst_nodes = node.findall("GSTDETAILS.LIST")
     for gn in reversed(gst_nodes):
         if not hsn:
             code = value(gn, "HSNCODE") or value(gn, "HSN")
             if code:
-                hsn = code[:32]
-        extracted = _extract_rate_details_gst(gn)
-        if extracted is not None:
-            gst_rate = extracted
+                hsn = code.strip()[:32]
+        if gst_rate is None:
+            extracted = _extract_rate_details_gst(gn)
+            if extracted is not None:
+                gst_rate = extracted
+        if hsn and gst_rate is not None:
             break
     if not hsn:
         direct_hsn = value(node, "HSNCODE")
         if direct_hsn:
-            hsn = direct_hsn[:32]
+            hsn = direct_hsn.strip()[:32]
     return hsn, gst_rate
 
 
-def normalize_stock_item_xml(node: Any) -> dict[str, Any] | None:
+def _extract_hsn_src_hint(node: Any) -> str:
+    for hn in reversed(node.findall("HSNDETAILS.LIST")):
+        src = value(hn, "SRCOFHSNDETAILS")
+        if src:
+            return src.casefold()
+    return ""
+
+
+def _extract_item_hsn_gst_with_hierarchy(
+    node: Any,
+    stock_group_map: dict[str, Any] | None = None,
+    company_node: Any = None,
+) -> tuple[str | None, Decimal | None, str | None]:
+    hsn, gst_rate = _extract_item_hsn_gst(node)
+    hsn_source: str | None = "item" if hsn else None
+    src_hint = _extract_hsn_src_hint(node)
+    skip_groups = "company" in src_hint and "group" not in src_hint
+
+    if (hsn is None or gst_rate is None) and stock_group_map and not skip_groups:
+        curr = value(node, "PARENT").strip().casefold()
+        seen: set[str] = set()
+        while curr and curr not in seen and not curr.endswith("primary"):
+            seen.add(curr)
+            sg = stock_group_map.get(curr)
+            if sg is None:
+                break
+            sg_hsn, sg_rate = _extract_item_hsn_gst(sg)
+            if hsn is None and sg_hsn:
+                hsn = sg_hsn
+                hsn_source = "stock_group"
+            if gst_rate is None and sg_rate is not None:
+                gst_rate = sg_rate
+            if hsn is not None and gst_rate is not None:
+                break
+            curr = value(sg, "PARENT").strip().casefold()
+
+    if (hsn is None or gst_rate is None) and company_node is not None:
+        co_hsn, co_rate = _extract_item_hsn_gst(company_node)
+        if hsn is None and co_hsn:
+            hsn = co_hsn
+            hsn_source = "company"
+        if gst_rate is None and co_rate is not None:
+            gst_rate = co_rate
+
+    return hsn, gst_rate, hsn_source
+
+
+def normalize_stock_item_xml(
+    node: Any,
+    *,
+    stock_group_map: dict[str, Any] | None = None,
+    company_node: Any = None,
+) -> dict[str, Any] | None:
     guid = value(node, "GUID")
     item_name = name(node).strip()
     if not guid or not item_name:
@@ -329,7 +437,9 @@ def normalize_stock_item_xml(node: Any) -> dict[str, Any] | None:
 
     raw_val = value(node, "PHILIXACLOSINGVALUE") or value(node, "CLOSINGVALUE")
     closing_value = _parse_decimal_safe(raw_val, Decimal("0.00")).quantize(Decimal("0.01"))
-    hsn_code, gst_rate = _extract_item_hsn_gst(node)
+    hsn_code, gst_rate, hsn_source = _extract_item_hsn_gst_with_hierarchy(
+        node, stock_group_map=stock_group_map, company_node=company_node
+    )
     parent_group = value(node, "PARENT").strip() or None
     return {
         "guid": guid[:250],
@@ -340,8 +450,70 @@ def normalize_stock_item_xml(node: Any) -> dict[str, Any] | None:
         "base_unit": base_unit[:64] if base_unit else None,
         "hsn_code": hsn_code,
         "gst_rate": str(gst_rate) if gst_rate is not None else None,
+        "hsn_source": hsn_source,
         "closing_qty": str(closing_qty),
         "closing_value": str(closing_value),
+    }
+
+
+def extract_company_gst_profile(catalog: dict[str, Any], company_name: str) -> dict[str, Any]:
+    """Extract GST activation, company GSTIN(s) from named TaxUnits, state, country, and books_from."""
+    companies = list(catalog.get("companies") or [])
+    target_cf = (company_name or "").strip().casefold()
+    company_node = next((c for c in companies if name(c).strip().casefold() == target_cf), None)
+    if company_node is None and len(companies) == 1:
+        company_node = companies[0]
+
+    is_gst_on: bool | None = None
+    company_state: str | None = None
+    company_country: str | None = None
+    books_from: date | None = None
+    direct_co_gstin: str | None = None
+
+    if company_node is not None:
+        raw_gst_on = value(company_node, "ISGSTON").casefold()
+        if raw_gst_on == "yes":
+            is_gst_on = True
+        elif raw_gst_on == "no":
+            is_gst_on = False
+        company_state = (value(company_node, "STATENAME") or value(company_node, "STATE") or "").strip()[:100] or None
+        company_country = (value(company_node, "COUNTRYNAME") or "").strip()[:100] or None
+        books_from = _parse_tally_date(value(company_node, "BOOKSFROM") or value(company_node, "STARTINGFROM"))
+        co_gst = (value(company_node, "CMPGSTAXNUMBER") or value(company_node, "GSTIN") or value(company_node, "GSTREGNUMBER")).strip()[:32]
+        if co_gst:
+            direct_co_gstin = co_gst
+
+    gst_registrations: list[dict[str, Any]] = []
+    seen_units: set[str] = set()
+    for unit in catalog.get("tax_units") or []:
+        u_name = (name(unit) or "").strip() or "Registration"
+        gstin = (value(unit, "GSTREGNUMBER") or value(unit, "GSTIN") or "").strip()[:32]
+        if not gstin:
+            continue
+        u_state = (value(unit, "STATENAME") or value(unit, "STATE") or "").strip()[:100] or None
+        reg_type = (value(unit, "GSTREGISTRATIONTYPE") or "").strip()[:64] or None
+        dedup_key = f"{u_name.casefold()}::{gstin.casefold()}"
+        if dedup_key in seen_units:
+            continue
+        seen_units.add(dedup_key)
+        gst_registrations.append(
+            {
+                "name": u_name[:120],
+                "gstin": gstin,
+                "state": u_state,
+                "registration_type": reg_type,
+            }
+        )
+
+    company_gstin = gst_registrations[0]["gstin"] if gst_registrations else direct_co_gstin
+    return {
+        "company_node": company_node,
+        "is_gst_on": is_gst_on,
+        "company_gstin": company_gstin,
+        "company_state": company_state,
+        "company_country": company_country,
+        "books_from": books_from,
+        "gst_registrations": gst_registrations or None,
     }
 
 
@@ -788,7 +960,9 @@ async def upsert_warehouse_delta(
                     "alter_id": alter_val,
                     "name": row["name"],
                     "parent_group": row.get("parent_group"),
+                    "group_lineage": row.get("group_lineage"),
                     "gstin": row.get("gstin"),
+                    "gst_registration_type": row.get("gst_registration_type"),
                     "state": row.get("state"),
                     "closing_balance": Decimal(str(row.get("closing_balance") or "0.00")),
                     "is_supplier": bool(row.get("is_supplier")),
@@ -805,8 +979,10 @@ async def upsert_warehouse_delta(
                 "alter_id": stmt.excluded.alter_id,
                 "name": stmt.excluded.name,
                 "parent_group": stmt.excluded.parent_group,
-                "gstin": stmt.excluded.gstin,
-                "state": stmt.excluded.state,
+                "group_lineage": func.coalesce(stmt.excluded.group_lineage, DimTallyLedger.group_lineage),
+                "gstin": func.coalesce(stmt.excluded.gstin, DimTallyLedger.gstin),
+                "gst_registration_type": func.coalesce(stmt.excluded.gst_registration_type, DimTallyLedger.gst_registration_type),
+                "state": func.coalesce(stmt.excluded.state, DimTallyLedger.state),
                 "closing_balance": stmt.excluded.closing_balance,
                 "is_supplier": stmt.excluded.is_supplier,
                 "is_customer": stmt.excluded.is_customer,
@@ -837,6 +1013,7 @@ async def upsert_warehouse_delta(
                     "base_unit": row.get("base_unit"),
                     "hsn_code": row.get("hsn_code"),
                     "gst_rate": Decimal(str(gst_raw)) if gst_raw is not None else None,
+                    "hsn_source": row.get("hsn_source"),
                     "closing_qty": Decimal(str(row.get("closing_qty") or "0")),
                     "closing_value": Decimal(str(row.get("closing_value") or "0.00")),
                     "is_deleted": False,
@@ -852,8 +1029,9 @@ async def upsert_warehouse_delta(
                 "name": stmt.excluded.name,
                 "parent_group": stmt.excluded.parent_group,
                 "base_unit": stmt.excluded.base_unit,
-                "hsn_code": stmt.excluded.hsn_code,
-                "gst_rate": stmt.excluded.gst_rate,
+                "hsn_code": func.coalesce(stmt.excluded.hsn_code, DimTallyStockItem.hsn_code),
+                "gst_rate": func.coalesce(stmt.excluded.gst_rate, DimTallyStockItem.gst_rate),
+                "hsn_source": func.coalesce(stmt.excluded.hsn_source, DimTallyStockItem.hsn_source),
                 "closing_qty": stmt.excluded.closing_qty,
                 "closing_value": stmt.excluded.closing_value,
                 "is_deleted": False,
@@ -1002,8 +1180,193 @@ async def upsert_warehouse_delta(
     watermark.last_master_alter_id = observed_master_alter
     watermark.last_voucher_alter_id = observed_voucher_alter
     watermark.last_synced_at = now_ts
+    watermark.masters_synced_at = now_ts
     watermark.status = "synced"
     watermark.error = None
+
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
+    return counts
+
+
+async def sync_warehouse_from_snapshot(
+    db: AsyncSession,
+    organization_id: str,
+    company_id: str,
+    company_name: str,
+    raw_catalog: dict[str, Any],
+    *,
+    snapshot_items: list[dict[str, Any]] | None = None,
+    commit: bool = True,
+) -> dict[str, Any]:
+    """Enrich warehouse masters + company GST profile directly from tally_snapshots.catalog (zero .exe reinstall)."""
+    from app.services.tally.tally_sync_protocol import deserialize_catalog
+
+    led_sample = raw_catalog.get("ledgers") or []
+    if led_sample and not isinstance(led_sample[0], str):
+        catalog = raw_catalog
+    else:
+        catalog = deserialize_catalog(raw_catalog)
+
+    watermark = await _ensure_watermark(db, organization_id, company_id)
+    now_ts = _utcnow()
+
+    profile = extract_company_gst_profile(catalog, company_name)
+    watermark.is_gst_on = profile["is_gst_on"]
+    if profile["company_gstin"] is not None:
+        watermark.company_gstin = profile["company_gstin"]
+    if profile["company_state"] is not None:
+        watermark.company_state = profile["company_state"]
+    if profile["company_country"] is not None:
+        watermark.company_country = profile["company_country"]
+    if profile["books_from"] is not None:
+        watermark.books_from = profile["books_from"]
+    if profile["gst_registrations"] is not None:
+        watermark.gst_registrations = profile["gst_registrations"]
+    watermark.masters_synced_at = now_ts
+    # NEVER set watermark.last_synced_at here; only full AlterID voucher sync marks transactions synced.
+
+    group_ancestry = build_group_ancestry(catalog.get("groups") or [])
+    stock_group_map = {
+        name(sg).strip().casefold(): sg
+        for sg in (catalog.get("stock_groups") or [])
+        if name(sg).strip()
+    }
+    qty_overlay: dict[str, str] = {}
+    for row in snapshot_items or []:
+        if isinstance(row, dict) and row.get("item") and row.get("quantity") not in (None, ""):
+            qty_overlay[str(row["item"]).strip().casefold()] = str(row["quantity"])
+
+    counts = {"ledgers": 0, "stock_items": 0, "company_gst_updated": True}
+
+    ledger_rows: list[dict[str, Any]] = []
+    for node in catalog.get("ledgers") or []:
+        norm = normalize_ledger_xml(node, group_ancestry)
+        if not norm:
+            continue
+        ledger_rows.append(
+            {
+                "id": uuid.uuid4().hex,
+                "organization_id": organization_id,
+                "company_id": company_id,
+                "guid": norm["guid"],
+                "master_id": norm["master_id"],
+                "alter_id": norm["alter_id"],
+                "name": norm["name"],
+                "parent_group": norm["parent_group"],
+                "group_lineage": norm["group_lineage"],
+                "gstin": norm["gstin"],
+                "gst_registration_type": norm["gst_registration_type"],
+                "state": norm["state"],
+                "closing_balance": Decimal(str(norm["closing_balance"])),
+                "is_supplier": bool(norm["is_supplier"]),
+                "is_customer": bool(norm["is_customer"]),
+                "is_deleted": False,
+                "updated_at": now_ts,
+            }
+        )
+    if ledger_rows:
+        dedup_ledgers = {r["guid"]: r for r in ledger_rows}
+        stmt = pg_insert(DimTallyLedger).values(list(dedup_ledgers.values()))
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["company_id", "guid"],
+            set_={
+                "master_id": func.coalesce(stmt.excluded.master_id, DimTallyLedger.master_id),
+                "alter_id": case(
+                    (DimTallyLedger.alter_id > stmt.excluded.alter_id, DimTallyLedger.alter_id),
+                    else_=stmt.excluded.alter_id,
+                ),
+                "name": stmt.excluded.name,
+                "parent_group": stmt.excluded.parent_group,
+                "group_lineage": func.coalesce(stmt.excluded.group_lineage, DimTallyLedger.group_lineage),
+                "gstin": func.coalesce(stmt.excluded.gstin, DimTallyLedger.gstin),
+                "gst_registration_type": func.coalesce(stmt.excluded.gst_registration_type, DimTallyLedger.gst_registration_type),
+                "state": func.coalesce(stmt.excluded.state, DimTallyLedger.state),
+                "closing_balance": case(
+                    (
+                        ((DimTallyLedger.alter_id > 0) & (DimTallyLedger.alter_id >= stmt.excluded.alter_id))
+                        | ((stmt.excluded.closing_balance == Decimal("0.00")) & (DimTallyLedger.closing_balance != Decimal("0.00"))),
+                        DimTallyLedger.closing_balance,
+                    ),
+                    else_=stmt.excluded.closing_balance,
+                ),
+                "is_supplier": stmt.excluded.is_supplier,
+                "is_customer": stmt.excluded.is_customer,
+                "is_deleted": False,
+                "updated_at": now_ts,
+            },
+        )
+        await db.execute(stmt)
+        counts["ledgers"] = len(dedup_ledgers)
+
+    item_rows: list[dict[str, Any]] = []
+    for node in catalog.get("items") or []:
+        norm = normalize_stock_item_xml(
+            node, stock_group_map=stock_group_map, company_node=profile["company_node"]
+        )
+        if not norm:
+            continue
+        closing_qty_dec = Decimal(str(norm["closing_qty"]))
+        if closing_qty_dec == Decimal("0") and norm["name"].casefold() in qty_overlay:
+            closing_qty_dec = _parse_decimal_safe(qty_overlay[norm["name"].casefold()], Decimal("0")).quantize(Decimal("0.0001"))
+        gst_raw = norm["gst_rate"]
+        item_rows.append(
+            {
+                "id": uuid.uuid4().hex,
+                "organization_id": organization_id,
+                "company_id": company_id,
+                "guid": norm["guid"],
+                "master_id": norm["master_id"],
+                "alter_id": norm["alter_id"],
+                "name": norm["name"],
+                "parent_group": norm["parent_group"],
+                "base_unit": norm["base_unit"],
+                "hsn_code": norm["hsn_code"],
+                "gst_rate": Decimal(str(gst_raw)) if gst_raw is not None else None,
+                "hsn_source": norm["hsn_source"],
+                "closing_qty": closing_qty_dec,
+                "closing_value": Decimal(str(norm["closing_value"])),
+                "is_deleted": False,
+                "updated_at": now_ts,
+            }
+        )
+    if item_rows:
+        dedup_items = {r["guid"]: r for r in item_rows}
+        stmt = pg_insert(DimTallyStockItem).values(list(dedup_items.values()))
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["company_id", "guid"],
+            set_={
+                "master_id": func.coalesce(stmt.excluded.master_id, DimTallyStockItem.master_id),
+                "alter_id": case(
+                    (DimTallyStockItem.alter_id > stmt.excluded.alter_id, DimTallyStockItem.alter_id),
+                    else_=stmt.excluded.alter_id,
+                ),
+                "name": stmt.excluded.name,
+                "parent_group": stmt.excluded.parent_group,
+                "base_unit": func.coalesce(stmt.excluded.base_unit, DimTallyStockItem.base_unit),
+                "hsn_code": func.coalesce(stmt.excluded.hsn_code, DimTallyStockItem.hsn_code),
+                "gst_rate": func.coalesce(stmt.excluded.gst_rate, DimTallyStockItem.gst_rate),
+                "hsn_source": func.coalesce(stmt.excluded.hsn_source, DimTallyStockItem.hsn_source),
+                "closing_qty": case(
+                    ((DimTallyStockItem.alter_id > 0) & (DimTallyStockItem.alter_id >= stmt.excluded.alter_id), DimTallyStockItem.closing_qty),
+                    else_=stmt.excluded.closing_qty,
+                ),
+                "closing_value": case(
+                    (
+                        ((DimTallyStockItem.alter_id > 0) & (DimTallyStockItem.alter_id >= stmt.excluded.alter_id))
+                        | ((stmt.excluded.closing_value == Decimal("0.00")) & (DimTallyStockItem.closing_value != Decimal("0.00"))),
+                        DimTallyStockItem.closing_value,
+                    ),
+                    else_=stmt.excluded.closing_value,
+                ),
+                "is_deleted": False,
+                "updated_at": now_ts,
+            },
+        )
+        await db.execute(stmt)
+        counts["stock_items"] = len(dedup_items)
 
     if commit:
         await db.commit()
@@ -1126,10 +1489,34 @@ async def sync_company_warehouse(
         if not locked:
             return {"status": "skipped", "reason": "lock_busy"}
 
+        async def _try_snapshot_masters_fallback() -> dict[str, Any] | None:
+            if not hasattr(db, "get"):
+                return None
+            snapshot = await db.get(TallySnapshot, company.id)
+            if snapshot is None or not isinstance(getattr(snapshot, "catalog", None), dict):
+                return None
+            wm = await _ensure_watermark(db, company.organization_id, company.id)
+            snap_ts = getattr(snapshot, "collected_at", None)
+            if wm.masters_synced_at is None or (snap_ts is not None and snap_ts > wm.masters_synced_at) or wm.is_gst_on is None:
+                counts = await sync_warehouse_from_snapshot(
+                    db,
+                    company.organization_id,
+                    company.id,
+                    company.name,
+                    snapshot.catalog,
+                    snapshot_items=getattr(snapshot, "items", None),
+                    commit=True,
+                )
+                return {"status": "masters_synced", "reason": "snapshot_fallback_v11", "counts": counts}
+            return None
+
         device = await bound_device(db, company)
         use_bridge = False
         if device is None:
             if not (allow_direct_fallback or os.getenv("PHILIXA_TALLY_ALLOW_LOCAL_READS", "0") == "1"):
+                fb = await _try_snapshot_masters_fallback()
+                if fb is not None:
+                    return fb
                 return {"status": "skipped", "reason": "device_required"}
         else:
             v13_ready = False
@@ -1154,6 +1541,9 @@ async def sync_company_warehouse(
             if v13_ready:
                 use_bridge = True
             elif not (allow_direct_fallback or os.getenv("PHILIXA_TALLY_ALLOW_LOCAL_READS", "0") == "1"):
+                fb = await _try_snapshot_masters_fallback()
+                if fb is not None:
+                    return fb
                 return {"status": "skipped", "reason": "connector_v13_required"}
 
         watermark = await _ensure_watermark(db, company.organization_id, company.id)
@@ -1180,6 +1570,19 @@ async def sync_company_warehouse(
 
             deleted_counts: dict[str, int] = {}
             watermark = await db.get(TallySyncWatermark, company.id, populate_existing=True)
+            if watermark is not None and getattr(watermark, "is_gst_on", "unset") is None and hasattr(db, "get"):
+                snap = await db.get(TallySnapshot, company.id)
+                if snap is not None and isinstance(getattr(snap, "catalog", None), dict):
+                    await sync_warehouse_from_snapshot(
+                        db,
+                        company.organization_id,
+                        company.id,
+                        company.name,
+                        snap.catalog,
+                        snapshot_items=getattr(snap, "items", None),
+                        commit=True,
+                    )
+                    watermark = await db.get(TallySyncWatermark, company.id, populate_existing=True)
             due_reconcile = force_reconcile or (
                 watermark is not None
                 and (watermark.last_reconciled_at is None or (_utcnow() - watermark.last_reconciled_at) >= RECONCILE_INTERVAL)

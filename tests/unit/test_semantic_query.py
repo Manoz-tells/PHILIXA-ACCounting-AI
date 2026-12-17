@@ -16,6 +16,8 @@ from app.services.tally.semantic_query import (
     QueryPatch,
     SemanticFilter,
     SemanticQuery,
+    _normalize_business_name,
+    _score_group_match,
     apply_query_patch,
     compile_semantic_query,
 )
@@ -27,7 +29,7 @@ def test_router_payload_stays_under_3000_groq_tokens_with_analytics_query():
         {"recent_messages": [], "company_id": "c1", "today_date": "2026-12-14"},
     )
     est = groq_gateway.estimate(payload)
-    assert est < 3000, f"Router payload estimated {est} tokens (>= 3000 limit)"
+    assert est < 2900, f"Router payload estimated {est} tokens (>= 2900 Phase 2 budget)"
 
 
 def test_compiler_binds_filters_and_blocks_sql_injection():
@@ -216,3 +218,35 @@ def test_compile_analytics_spec_and_multi_turn_patch():
     )
     sql_latest, _, _, _ = compile_semantic_query(q_latest)
     assert "ORDER BY dim_voucher_date DESC NULLS LAST, MAX(v.alter_id) DESC" in sql_latest
+
+
+def test_phase2_company_profile_ledger_metadata_and_lineage_compilation():
+    q_co = compile_analytics_spec(AnalyticsSpec(op="query", dataset="company_profile"))
+    assert q_co.dimensions == ["is_gst_on", "gstin", "state", "books_from"]
+    sql_co, _, dims_co, _ = compile_semantic_query(q_co)
+    assert "FROM tally_sync_watermarks w" in sql_co
+    assert "w.company_gstin AS dim_gstin" in sql_co
+    assert dims_co == ["is_gst_on", "gstin", "state", "books_from"]
+
+    q_led = compile_analytics_spec(
+        AnalyticsSpec(
+            op="query",
+            dataset="ledger_balances",
+            dimensions=["party_name", "gstin", "state", "gst_registration_type"],
+            ledger_group="Fixed Assets",
+        )
+    )
+    sql_led, params_led, _, _ = compile_semantic_query(q_led)
+    assert "l.gstin AS dim_gstin" in sql_led
+    assert "l.state AS dim_state" in sql_led
+    assert "l.gst_registration_type AS dim_gst_registration_type" in sql_led
+    assert "COALESCE(l.group_lineage, '') LIKE '%|' || :p_0 || '|%'" in sql_led
+    assert params_led["p_0"] == "fixed assets"
+
+
+def test_phase2_business_name_and_group_fuzzy_scoring():
+    assert _normalize_business_name("M/s Ramesh Garments Pvt. Ltd.") == "ramesh garments"
+    assert _normalize_business_name("TimeNet Co.") == "timenet"
+    assert _score_group_match("fix asset", "fixed assets") >= 0.85
+    assert _score_group_match("sundry debetor", "sundry debtors") >= 0.80
+    assert _score_group_match("fixed assets", "sundry creditors") < 0.50

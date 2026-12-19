@@ -161,21 +161,22 @@ def _compute_purchase_rankings(records: list[dict], ranking: str | None) -> dict
         for b in sorted(sup_buckets.values(), key=lambda x: (-x['amount'], x['supplier'].casefold()))
     ]
 
-    if ranking == 'latest' and records:
-        ordered_latest = sorted(
+    if ranking in ('latest', 'earliest') and records:
+        ordered_dates = sorted(
             records,
             key=lambda r: (
                 str(r.get('entry_date') or ''),
                 int(r.get('alteration_id')) if str(r.get('alteration_id') or '').isdigit() else 0,
             ),
-            reverse=True,
+            reverse=(ranking == 'latest'),
         )
-        lr = ordered_latest[0]
+        lr = ordered_dates[0]
         amt_str = _fmt_inr(Decimal(str(lr.get('amount') or '0')))
         qty_str = _fmt_qty(Decimal(str(lr.get('quantity') or '0')))
         unit_str = (lr.get('unit') or 'units').strip()
+        label = 'Sabse pehli purchase' if ranking == 'earliest' else 'Sabse latest purchase'
         headline = (
-            f"Sabse latest purchase (**{lr.get('entry_date') or 'N/A'}**) **{lr.get('supplier') or 'Verified supplier'}** se hui: "
+            f"{label} (**{lr.get('entry_date') or 'N/A'}**) **{lr.get('supplier') or 'Verified supplier'}** se hui: "
             f"**{lr.get('item') or 'Item'}** ({qty_str} {unit_str} · **₹{amt_str}**)."
         )
     elif ranking == 'top_supplier' and top_suppliers:

@@ -8,9 +8,11 @@ from app.ai import groq_gateway
 from app.services.routing import intent_router_model
 from app.services.routing.intent_router import AnalyticsSpec, TimePeriod
 from app.services.routing.query_orchestrator import (
+    _fallback_purchase_ranking,
     _sanitize_filter_grounding,
     analytics_schema,
     compile_analytics_spec,
+    run_analytics_query,
 )
 from app.services.tally.semantic_query import (
     QueryPatch,
@@ -250,3 +252,133 @@ def test_phase2_business_name_and_group_fuzzy_scoring():
     assert _score_group_match("fix asset", "fixed assets") >= 0.85
     assert _score_group_match("sundry debetor", "sundry debtors") >= 0.80
     assert _score_group_match("fixed assets", "sundry creditors") < 0.50
+
+
+def test_fallback_purchase_ranking_preserves_latest_and_earliest():
+    q_latest = SemanticQuery(
+        dataset="purchase_items",
+        metrics=["total_amount", "total_qty"],
+        dimensions=["voucher_date", "party_name", "item_name"],
+        order_by="voucher_date",
+        order_dir="desc",
+    )
+    assert _fallback_purchase_ranking(q_latest) == "latest"
+
+    q_earliest = q_latest.model_copy(update={"order_dir": "asc"})
+    assert _fallback_purchase_ranking(q_earliest) == "earliest"
+
+    q_qty = SemanticQuery(
+        dataset="purchase_items",
+        metrics=["total_qty"],
+        dimensions=["item_name"],
+        order_by="total_qty",
+        order_dir="desc",
+    )
+    assert _fallback_purchase_ranking(q_qty) == "top_qty"
+
+    q_sup = SemanticQuery(
+        dataset="purchase_items",
+        metrics=["total_spend"],
+        dimensions=["party_name"],
+        order_by="total_spend",
+        order_dir="desc",
+    )
+    assert _fallback_purchase_ranking(q_sup) == "top_supplier"
+
+    q_spend = SemanticQuery(
+        dataset="purchase_items",
+        metrics=["total_spend"],
+        dimensions=["item_name"],
+        order_by="total_spend",
+        order_dir="desc",
+    )
+    assert _fallback_purchase_ranking(q_spend) == "top_spend"
+
+
+def test_compute_purchase_rankings_latest_and_earliest():
+    from app.services.tally.supplier_purchase_read import _compute_purchase_rankings
+
+    records = [
+        {
+            "voucher_id": "v1",
+            "entry_date": "2026-08-01",
+            "alteration_id": "10",
+            "supplier": "TimeNet",
+            "item": "Monitor",
+            "quantity": "12",
+            "unit": "Nos",
+            "amount": "326100",
+        },
+        {
+            "voucher_id": "v2",
+            "entry_date": "2026-12-10",
+            "alteration_id": "25",
+            "supplier": "Sharma Traders",
+            "item": "Cement",
+            "quantity": "5",
+            "unit": "bags",
+            "amount": "1750",
+        },
+    ]
+
+    latest = _compute_purchase_rankings(records, "latest")
+    assert latest is not None
+    assert "Sabse latest purchase" in latest["headline"]
+    assert "Sharma Traders" in latest["headline"]
+    assert "TimeNet" not in latest["headline"]
+
+    earliest = _compute_purchase_rankings(records, "earliest")
+    assert earliest is not None
+    assert "Sabse pehli purchase" in earliest["headline"]
+    assert "TimeNet" in earliest["headline"]
+    assert "Sharma Traders" not in earliest["headline"]
+
+
+@pytest.mark.asyncio
+async def test_run_analytics_query_fallback_passes_latest_ranking(monkeypatch):
+    from types import SimpleNamespace
+    from app.services.routing import query_orchestrator
+    from app.services.tally import supplier_purchase_read
+
+    captured: dict = {}
+
+    async def fake_company_for(_db, _principal, company_id):
+        return SimpleNamespace(id=company_id, name="Philixa Test")
+
+    async def fake_execute(_org_id, _company_id, _query, *, today_date=None):
+        return {"warehouse_ready": False}
+
+    async def fake_history_read(db, principal, company_id, party, *, item_name=None, from_date=None, to_date=None, ranking=None):
+        captured["ranking"] = ranking
+        return {
+            "response": "Sabse latest purchase (**2026-12-10**) **Sharma Traders** se hui.",
+            "data_source": "live",
+            "response_kind": "purchase_history",
+            "ranking": ranking,
+        }
+
+    monkeypatch.setattr(query_orchestrator.drafts, "company_for", fake_company_for)
+    monkeypatch.setattr(query_orchestrator, "execute_semantic_query", fake_execute)
+    monkeypatch.setattr(supplier_purchase_read, "read", fake_history_read)
+
+    spec = AnalyticsSpec(
+        op="query",
+        dataset="purchase_items",
+        metrics=["total_amount", "total_qty"],
+        dimensions=["voucher_date", "party_name", "item_name"],
+        order_by="voucher_date",
+        order_dir="desc",
+        limit=5,
+    )
+    principal = SimpleNamespace(organization_id="org-1")
+    result = await run_analytics_query(
+        db=None,
+        principal=principal,
+        company_id="comp-1",
+        message="last stock hamne kis se kharida thaa",
+        context={"today_date": "2026-12-19"},
+        analytics_spec=spec,
+    )
+    assert captured["ranking"] == "latest"
+    assert result["ranking"] == "latest"
+    assert result["status"] == "completed"

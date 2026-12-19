@@ -470,6 +470,14 @@ def compile_analytics_spec(
     )
 
 
+def _fallback_purchase_ranking(planned_query: SemanticQuery) -> str:
+    if planned_query.order_by == "voucher_date":
+        return "earliest" if planned_query.order_dir == "asc" else "latest"
+    if "total_qty" in planned_query.metrics and planned_query.order_by == "total_qty":
+        return "top_qty"
+    return "top_supplier" if "party_name" in planned_query.dimensions else "top_spend"
+
+
 async def run_analytics_query(
     db: AsyncSession,
     principal: Any,
@@ -529,11 +537,7 @@ async def run_analytics_query(
 
             party = next((f.value for f in planned_query.filters if f.field == "party_name" and f.op == "eq"), None)
             item = next((f.value for f in planned_query.filters if f.field == "item_name" and f.op == "eq"), None)
-            ranking = (
-                "top_qty"
-                if "total_qty" in planned_query.metrics and planned_query.order_by == "total_qty"
-                else ("top_supplier" if "party_name" in planned_query.dimensions else "top_spend")
-            )
+            ranking = _fallback_purchase_ranking(planned_query)
             fallback = await history_read(
                 db,
                 principal,

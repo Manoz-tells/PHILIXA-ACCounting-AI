@@ -91,6 +91,9 @@ class Settings:
     db_max_overflow: int = 5
     db_pool_timeout: int = 30
     db_pool_pre_ping: bool = True
+    public_base_url: str = "https://philixa.me"
+    whatsapp_app_secret: str = ""
+    enable_demo_login: bool = True
 
 
 def _env_int(name: str, default: int) -> int:
@@ -115,13 +118,21 @@ def validate_production_settings(settings: Settings) -> list[str]:
     violations: list[str] = []
     # 1. JWT Secret Validation
     jwt_sec = getattr(settings, "jwt_secret", "") or getattr(settings, "api_key", "")
-    if not jwt_sec or len(jwt_sec) < 32 or "demo" in jwt_sec or "secret-123" in jwt_sec:
-        violations.append("JWT_SECRET must be at least 32 characters and cannot be a demo/default key.")
+    weak_markers = ("demo", "secret-123", "test-key", "super-secret", "changeme")
+    if not jwt_sec or len(jwt_sec) < 32 or any(m in jwt_sec.lower() for m in weak_markers):
+        violations.append("JWT_SECRET must be at least 32 characters and cannot be a demo/default/test key.")
 
-    # 2. CORS Wildcard Validation
+    # 2. CORS Wildcard / Empty Validation
     allowed_origins = getattr(settings, "allowed_origins", "")
-    if allowed_origins == "*" or (isinstance(allowed_origins, (list, tuple)) and "*" in allowed_origins):
-        violations.append("ALLOWED_ORIGINS cannot contain wildcard '*' in production.")
+    if isinstance(allowed_origins, str):
+        parsed_origins = [o.strip() for o in allowed_origins.split(",") if o.strip()]
+    elif isinstance(allowed_origins, (list, tuple)):
+        parsed_origins = [str(o).strip() for o in allowed_origins if str(o).strip()]
+    else:
+        parsed_origins = []
+    is_prod_setting = getattr(settings, "app_env", "").lower() in ("production", "prod")
+    if "*" in parsed_origins or (is_prod_setting and not parsed_origins):
+        violations.append("ALLOWED_ORIGINS must specify explicit origin(s) and cannot contain wildcard '*' in production.")
 
     # 3. SMTP Validation
     if not settings.smtp_username:
@@ -132,6 +143,15 @@ def validate_production_settings(settings: Settings) -> list[str]:
     if not cookie_secure:
         violations.append("Cookies must have Secure=True in production mode.")
 
+    # 5. MinIO Secret Validation
+    minio_sec = getattr(settings, "minio_secret_key", "")
+    if not minio_sec or minio_sec == "philixa_secret":
+        violations.append("PHILIXA_MINIO_SECRET_KEY must be set to a strong non-default value in production.")
+
+    # 6. WhatsApp Webhook Signature Secret Validation
+    if getattr(settings, "notification_mode", "") == "whatsapp" and not getattr(settings, "whatsapp_app_secret", ""):
+        violations.append("WHATSAPP_APP_SECRET is required in production when notification_mode is whatsapp.")
+
     return violations
 
 
@@ -139,12 +159,15 @@ def validate_production_settings(settings: Settings) -> list[str]:
 def get_settings() -> Settings:
     load_dotenv()
     env_name = os.getenv("PHILIXA_ENV", os.getenv("APP_ENV", "development")).lower().strip()
+    is_prod = env_name in ("production", "prod")
+    dev_secret_default = "" if is_prod else "super-secret-test-key-minimum-32-chars-long-12345"
+    minio_secret_default = "" if is_prod else "philixa_secret"
     return Settings(
         app_name=os.getenv("PHILIXA_APP_NAME", "PHILIXA 6.0 V1-MVP"),
         app_version=os.getenv("PHILIXA_APP_VERSION", "1.0.0"),
         database_url=os.getenv("PHILIXA_DATABASE_URL", "postgresql+asyncpg://postgres:postgres@localhost:5432/philixa"),
         redis_url=os.getenv("PHILIXA_REDIS_URL", "redis://localhost:6379/0"),
-        api_key=os.getenv("PHILIXA_API_KEY", "super-secret-test-key-minimum-32-chars-long-12345"),
+        api_key=os.getenv("PHILIXA_API_KEY", dev_secret_default),
         demo_api_key=os.getenv("PHILIXA_DEMO_API_KEY", ""),
         # Primary provider
         ai_provider=os.getenv("PHILIXA_AI_PROVIDER", "groq").lower().strip(),
@@ -192,7 +215,7 @@ def get_settings() -> Settings:
         # MinIO Audio Storage
         minio_url=os.getenv("PHILIXA_MINIO_URL", "localhost:9000").strip(),
         minio_access_key=os.getenv("PHILIXA_MINIO_ACCESS_KEY", "philixa_minio").strip(),
-        minio_secret_key=os.getenv("PHILIXA_MINIO_SECRET_KEY", "philixa_secret").strip(),
+        minio_secret_key=os.getenv("PHILIXA_MINIO_SECRET_KEY", minio_secret_default).strip(),
         minio_bucket_name=os.getenv("PHILIXA_MINIO_BUCKET_NAME", "philixa-audio").strip(),
         retain_audio_files=os.getenv("PHILIXA_RETAIN_AUDIO", "0") == "1",
         # HuggingFace Token
@@ -208,16 +231,22 @@ def get_settings() -> Settings:
         vapi_custom_llm_secret=os.getenv("VAPI_CUSTOM_LLM_SECRET", os.getenv("PHILIXA_VAPI_CUSTOM_LLM_SECRET", "")).strip(),
         vapi_custom_llm_url=os.getenv("VAPI_CUSTOM_LLM_URL", os.getenv("PHILIXA_VAPI_CUSTOM_LLM_URL", "http://localhost:8000/api/v1/vapi/chat/completions")).strip(),
         # Milestone 2 Auth & Security Additions
-        jwt_secret=os.getenv("PHILIXA_JWT_SECRET", os.getenv("JWT_SECRET", "super-secret-test-key-minimum-32-chars-long-12345")),
+        jwt_secret=os.getenv("PHILIXA_JWT_SECRET", os.getenv("JWT_SECRET", dev_secret_default)),
         jwt_algorithm=os.getenv("PHILIXA_JWT_ALGORITHM", "HS256"),
         jwt_access_token_expire_minutes=_env_int("PHILIXA_JWT_ACCESS_TOKEN_EXPIRE_MINUTES", 15),
         jwt_refresh_token_expire_days=_env_int("PHILIXA_JWT_REFRESH_TOKEN_EXPIRE_DAYS", 30),
-        cookie_secure=os.getenv("PHILIXA_COOKIE_SECURE", "0" if env_name != "production" else "1") == "1",
+        cookie_secure=os.getenv("PHILIXA_COOKIE_SECURE", "0" if not is_prod else "1") == "1",
         cookie_samesite=os.getenv("PHILIXA_COOKIE_SAMESITE", "lax"),
         cookie_domain=os.getenv("PHILIXA_COOKIE_DOMAIN", None),
         csrf_secret=os.getenv("PHILIXA_CSRF_SECRET", os.getenv("CSRF_SECRET", "")),
         allowed_origins=os.getenv("PHILIXA_ALLOWED_ORIGINS", ""),
         app_env=env_name,
         philixa_env=env_name,
-        google_client_id='401674766048-lofabuacl8s0f91siit3uh5glptfe7jt.apps.googleusercontent.com',
+        google_client_id=os.getenv(
+            "PHILIXA_GOOGLE_CLIENT_ID",
+            os.getenv("GOOGLE_CLIENT_ID", "401674766048-lofabuacl8s0f91siit3uh5glptfe7jt.apps.googleusercontent.com"),
+        ).strip(),
+        public_base_url=os.getenv("PHILIXA_PUBLIC_BASE_URL", "https://philixa.me").strip().rstrip("/"),
+        whatsapp_app_secret=os.getenv("WHATSAPP_APP_SECRET", "").strip(),
+        enable_demo_login=os.getenv("PHILIXA_ENABLE_DEMO_LOGIN", "1").strip() == "1",
     )

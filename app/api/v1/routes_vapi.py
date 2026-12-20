@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import secrets
 import time
@@ -180,12 +181,17 @@ def safe_parse_json_dict(val: Any) -> Dict[str, Any]:
     return {}
 
 
+def _escape_like(value: str) -> str:
+    """Escape SQL LIKE/ILIKE wildcard characters."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def verify_custom_llm_auth(authorization: Optional[str] = Header(None)) -> bool:
-    """Validate Bearer token for Custom LLM endpoint if configured."""
+    """Validate Bearer token for Custom LLM endpoint (fail closed if unconfigured)."""
     settings = get_settings()
     secret = settings.vapi_custom_llm_secret
     if not secret:
-        return True
+        raise HTTPException(status_code=503, detail="Vapi integration is not configured")
     if not authorization:
         raise HTTPException(status_code=401, detail="Unauthorized: Missing Authorization header")
     token = authorization
@@ -201,11 +207,11 @@ def verify_custom_llm_auth(authorization: Optional[str] = Header(None)) -> bool:
 
 
 def verify_webhook_auth(x_vapi_secret: Optional[str] = Header(None, alias="x-vapi-secret")) -> bool:
-    """Validate x-vapi-secret header for Webhooks if configured."""
+    """Validate x-vapi-secret header for Webhooks (fail closed if unconfigured)."""
     settings = get_settings()
     secret = settings.vapi_webhook_secret
     if not secret:
-        return True
+        raise HTTPException(status_code=503, detail="Vapi integration is not configured")
     if not x_vapi_secret:
         raise HTTPException(status_code=401, detail="Unauthorized: Missing x-vapi-secret header")
     try:
@@ -283,19 +289,26 @@ async def handle_assistant_request(call_data: Dict[str, Any], db: AsyncSession) 
 
     customer = call_data.get("customer") or {}
     caller_phone = (customer.get("number") or "").strip()
+    trusted_org_id = os.getenv("PHILIXA_VAPI_ORG_ID", "").strip() or None
 
     client = None
-    if caller_phone:
+    if caller_phone and trusted_org_id:
         try:
-            # DB model column is whatsapp_phone
-            stmt = select(Client).where(Client.whatsapp_phone == caller_phone).limit(1)
+            # DB model column is whatsapp_phone; strictly scoped to configured org
+            stmt = select(Client).where(
+                Client.organization_id == trusted_org_id,
+                Client.whatsapp_phone == caller_phone,
+            ).limit(1)
             res = await db.execute(stmt)
             client = res.scalar_one_or_none()
 
             # Fallback phone lookup with last 10 digits if exact match misses
             if not client and len(caller_phone) >= 10:
-                last_10 = caller_phone[-10:]
-                stmt2 = select(Client).where(Client.whatsapp_phone.like(f"%{last_10}")).limit(1)
+                last_10 = _escape_like(caller_phone[-10:])
+                stmt2 = select(Client).where(
+                    Client.organization_id == trusted_org_id,
+                    Client.whatsapp_phone.like(f"%{last_10}", escape="\\"),
+                ).limit(1)
                 res2 = await db.execute(stmt2)
                 client = res2.scalar_one_or_none()
         except Exception as exc:
@@ -367,11 +380,14 @@ async def handle_assistant_request(call_data: Dict[str, Any], db: AsyncSession) 
             "model": "sonic-english",
             "chunkPlan": {"enabled": True, "minCharacters": 25}
         },
-        "variableValues": {
-            "client_id": str(client.id) if client else "",
-            "organization_id": client.organization_id if client else "",
-            "caller_phone": caller_phone,
-        }
+        "variableValues": (
+            {
+                "client_id": str(client.id),
+                "caller_phone": caller_phone,
+            }
+            if client
+            else {"caller_phone": caller_phone}
+        )
     }
     return {"assistant": assistant_config}
 
@@ -389,33 +405,27 @@ async def execute_tool_call(tool: Dict[str, Any], call_data: Dict[str, Any], db:
 
     customer = call_data.get("customer") or {}
     caller_phone = (customer.get("number") or "").strip()
+    org_id = os.getenv("PHILIXA_VAPI_ORG_ID", "").strip() or None
 
     client = None
-    if caller_phone:
+    if caller_phone and org_id:
         try:
-            stmt = select(Client).where(Client.whatsapp_phone == caller_phone).limit(1)
+            stmt = select(Client).where(
+                Client.organization_id == org_id,
+                Client.whatsapp_phone == caller_phone,
+            ).limit(1)
             client = (await db.execute(stmt)).scalar_one_or_none()
         except Exception as exc:
             logger.warning("DB lookup error for caller %s in execute_tool_call: %s", caller_phone, exc)
             client = None
 
-    variable_values = call_data.get("variableValues") or {}
-    metadata = call_data.get("metadata") or {}
-    org_id = (
-        (client.organization_id if client else None)
-        or variable_values.get("organization_id")
-        or metadata.get("organization_id")
-        or call_data.get("orgId")
-    )
-    user_id = (
-        (client.user_id if client else None)
-        or variable_values.get("user_id")
-        or metadata.get("user_id")
-        or "default_user"
-    )
+    user_id = (client.user_id if client else None) or os.getenv("PHILIXA_VAPI_USER_ID", "").strip() or "vapi_system"
 
     try:
         if name in ("sendWhatsAppReminder", "send_reminder", "draft_reminder", "create_reminder"):
+            if not org_id:
+                logger.warning("Vapi tool '%s' blocked: organization context not configured (tool_id=%s)", name, tool_id)
+                return {"toolCallId": tool_id, "result": "Organization context is not configured."}
             client_name = args.get("client_name") or (client.name if client else None)
             instruction = args.get("message") or args.get("instruction") or args.get("reminder_text") or "Follow-up reminder"
             channel = args.get("channel") or "whatsapp"
@@ -423,9 +433,9 @@ async def execute_tool_call(tool: Dict[str, Any], call_data: Dict[str, Any], db:
             reminder_svc = ReminderService()
             draft_res = await reminder_svc.draft_client_reminder(
                 db=db,
-                organization_id=org_id or "default_org",
+                organization_id=org_id,
                 user_id=user_id,
-                role="admin",
+                role="member",
                 client_name=client_name,
                 instruction=instruction,
                 channel=channel,
@@ -440,11 +450,12 @@ async def execute_tool_call(tool: Dict[str, Any], call_data: Dict[str, Any], db:
 
             if not org_id:
                 logger.warning("Cross-tenant lookup blocked: caller organization context missing for tool_id %s", tool_id)
-                return {"toolCallId": tool_id, "result": "Client profile not found in CRM: organization context required."}
+                return {"toolCallId": tool_id, "result": "Organization context is not configured."}
 
+            escaped_query = _escape_like(str(query_name))
             stmt = select(Client).where(
                 Client.organization_id == org_id,
-                Client.name.ilike(f"%{query_name}%"),
+                Client.name.ilike(f"%{escaped_query}%", escape="\\"),
             ).limit(1)
             found = (await db.execute(stmt)).scalar_one_or_none()
             if found:
@@ -464,7 +475,7 @@ async def execute_tool_call(tool: Dict[str, Any], call_data: Dict[str, Any], db:
 
     except Exception as exc:
         logger.exception("Error executing tool '%s': %s", name, exc)
-        return {"toolCallId": tool_id, "error": str(exc)}
+        return {"toolCallId": tool_id, "error": "Tool execution failed."}
 
 
 # ---------------------------------------------------------------------------

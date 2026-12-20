@@ -436,7 +436,10 @@ async def enqueue(ident):
                     return
                 revision=task.revision
         if pool:
-            await pool.enqueue_job('execute_agent_task',ident,revision,_queue_name=QUEUE,_job_id=wake_job_id(ident,revision))
+            from app.core.arq import register_job_owner
+            job_id=wake_job_id(ident,revision)
+            job=await pool.enqueue_job('execute_agent_task',ident,revision,_queue_name=QUEUE,_job_id=job_id)
+            await register_job_owner(pool,getattr(job,'job_id',None) or job_id,getattr(task,'organization_id',None),getattr(task,'user_id',None))
     except Exception:
         pass
     finally:

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.provider import AIExtractionError, AIProvider, get_ai_provider
-from app.core.arq import get_arq_pool
+from app.core.arq import get_arq_pool, register_job_owner
 from app.core.auth import Principal
 from app.core.config import Settings, get_settings
 from app.models.ai_extraction_log import AIExtractionLog
@@ -174,12 +174,19 @@ class MeetingProcessingService:
         # TRIGGER ARQ BACKGROUND JOB
         pool = get_arq_pool()
         if client and pool and meeting.organization_id and meeting.user_id:
-            await pool.enqueue_job(
+            job_id = f"generate_meeting_embeddings_{meeting.id}"
+            job = await pool.enqueue_job(
                 "generate_meeting_embeddings",
                 meeting.id,
                 organization_id=meeting.organization_id,
                 user_id=meeting.user_id,
-                _job_id=f"generate_meeting_embeddings_{meeting.id}",
+                _job_id=job_id,
+            )
+            await register_job_owner(
+                pool,
+                getattr(job, "job_id", None) or job_id,
+                meeting.organization_id,
+                meeting.user_id,
             )
 
         return await self._response_payload(
@@ -281,12 +288,19 @@ class MeetingProcessingService:
         # TRIGGER ARQ BACKGROUND JOB
         pool = get_arq_pool()
         if pool and meeting.organization_id and meeting.user_id:
-            await pool.enqueue_job(
+            job_id = f"generate_meeting_embeddings_{meeting.id}"
+            job = await pool.enqueue_job(
                 "generate_meeting_embeddings",
                 meeting.id,
                 organization_id=meeting.organization_id,
                 user_id=meeting.user_id,
-                _job_id=f"generate_meeting_embeddings_{meeting.id}",
+                _job_id=job_id,
+            )
+            await register_job_owner(
+                pool,
+                getattr(job, "job_id", None) or job_id,
+                meeting.organization_id,
+                meeting.user_id,
             )
 
         return await self._response_payload(

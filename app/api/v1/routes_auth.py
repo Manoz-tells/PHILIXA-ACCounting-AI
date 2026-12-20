@@ -5,8 +5,6 @@ import json
 import logging
 import re
 import secrets
-import string
-import random
 from typing import Any, Optional
 import uuid
 
@@ -137,8 +135,12 @@ async def send_verification_email(
     try:
         if adapter is None:
             adapter = get_email_adapter()
+        base_url = get_settings().public_base_url
         subject = "Verify your Philixa email"
-        body = f"Welcome to Philixa! Please verify your email using the following token link: token={raw_token}"
+        body = (
+            f"Welcome to Philixa! Please verify your email using this link: "
+            f"{base_url}/?action=verify-email&token={raw_token}"
+        )
         if hasattr(adapter, "send_message"):
             await adapter.send_message(to_destination=recipient, message_content=body, subject=subject)
         elif hasattr(adapter, "send_notification"):
@@ -155,8 +157,12 @@ async def send_reset_password_email(
     try:
         if adapter is None:
             adapter = get_email_adapter()
+        base_url = get_settings().public_base_url
         subject = "Reset your Philixa password"
-        body = f"A password reset was requested for your account. Use the following token: token={raw_token}"
+        body = (
+            f"A password reset was requested for your account. Reset your password here: "
+            f"{base_url}/?action=reset-password&token={raw_token}"
+        )
         if hasattr(adapter, "send_message"):
             await adapter.send_message(to_destination=recipient, message_content=body, subject=subject)
         elif hasattr(adapter, "send_notification"):
@@ -180,8 +186,10 @@ async def generate_unique_slug(db: AsyncSession, name: str) -> str:
 
 
 @router.post("/register", response_model=RegisterResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("5/minute")
 async def register_user(
     payload: RegisterRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> Any:
@@ -234,7 +242,7 @@ async def register_user(
     db.add(membership)
 
     # 5. Create Email Verification Token
-    raw_token = ''.join(random.choices(string.digits, k=6))
+    raw_token = secrets.token_urlsafe(32)
     token_record = EmailVerificationToken(
         id=secrets.token_hex(16),
         user_id=user_id,
@@ -256,7 +264,9 @@ async def register_user(
 
 
 @router.post("/verify-email", response_model=MessageResponse)
+@limiter.limit("10/minute")
 async def verify_email(
+    request: Request,
     token: Optional[str] = Query(default=None),
     body: Optional[VerifyEmailRequest] = None,
     db: AsyncSession = Depends(get_db),
@@ -608,8 +618,10 @@ async def logout(
 
 
 @router.post("/forgot-password", response_model=MessageResponse)
+@limiter.limit("3/minute")
 async def forgot_password(
     payload: ForgotPasswordRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     email_adapter: EmailAdapter = Depends(get_email_adapter),
 ) -> Any:
@@ -619,7 +631,12 @@ async def forgot_password(
     )).scalar_one_or_none()
 
     if user and user.is_active:
-        raw_token = ''.join(random.choices(string.digits, k=6))
+        await db.execute(
+            update(PasswordResetToken)
+            .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
+            .values(used_at=utc_now())
+        )
+        raw_token = secrets.token_urlsafe(32)
         reset_token = PasswordResetToken(
             id=secrets.token_hex(16),
             user_id=user.id,
@@ -637,8 +654,10 @@ async def forgot_password(
 
 
 @router.post("/reset-password", response_model=MessageResponse)
+@limiter.limit("5/minute")
 async def reset_password(
     payload: ResetPasswordRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     t_hash = hash_token(payload.token)
@@ -722,11 +741,17 @@ async def create_ws_ticket(
 
 
 @router.post("/demo-login", response_model=LoginResponse)
+@limiter.limit("3/minute")
 async def demo_login(
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> Any:
+    if not get_settings().enable_demo_login:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Demo login is disabled.",
+        )
     # 1. Create a unique demo guest user
     unique_id = secrets.token_hex(6)
     demo_email = f"demo_guest_{unique_id}@philixa.com"
@@ -870,19 +895,27 @@ from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 
 @router.post("/google", response_model=LoginResponse)
+@limiter.limit("10/minute")
 async def google_login(
     payload: GoogleAuthRequest,
     request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db)
 ) -> Any:
+    settings = get_settings()
+    if not settings.google_client_id:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Google authentication is not configured.")
     try:
         idinfo = id_token.verify_oauth2_token(
             payload.id_token, 
             google_requests.Request(),
-            get_settings().google_client_id if hasattr(get_settings(), 'google_client_id') else None
+            settings.google_client_id,
         )
-        email = idinfo['email'].lower()
+        if idinfo.get("email_verified") is not True:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google email is not verified.")
+        email = (idinfo.get("email") or "").strip().lower()
+        if not email:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Google account email missing.")
         
         # Check if user exists
         user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
@@ -924,13 +957,16 @@ async def google_login(
             await db.commit()
             
         else:
+            if not user.is_active:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account is deactivated.")
             # Get active org
             mem_result = await db.execute(
                 select(OrganizationMembership, Organization)
                 .join(Organization, OrganizationMembership.organization_id == Organization.id)
                 .where(
                     OrganizationMembership.user_id == user.id,
-                    OrganizationMembership.status == MembershipStatus.ACTIVE.value
+                    OrganizationMembership.status == MembershipStatus.ACTIVE.value,
+                    Organization.is_active.is_(True),
                 )
             )
             row = mem_result.first()

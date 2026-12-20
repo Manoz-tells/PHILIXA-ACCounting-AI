@@ -2,6 +2,7 @@ from fastapi import APIRouter
 from sqlalchemy import text
 
 from app.core.config import get_settings
+from app.core.rate_limit import limiter
 from app.database.session import AsyncSessionLocal
 
 from pydantic import BaseModel
@@ -15,6 +16,7 @@ class HealthResponse(BaseModel):
 router = APIRouter(tags=["health"])
 
 @router.get("/health", response_model=HealthResponse)
+@limiter.exempt
 async def health() -> HealthResponse:
     settings = get_settings()
     database_status = "ok"

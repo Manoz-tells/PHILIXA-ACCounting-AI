@@ -121,11 +121,13 @@ async def list_batches(db,principal):
 
 
 async def enqueue(row,pool=None):
-    from app.core.arq import get_arq_pool
+    from app.core.arq import get_arq_pool, register_job_owner
     pool=pool or get_arq_pool()
     if pool is not None:
-        try:await pool.enqueue_job('validate_bill_document',row.id,_queue_name=QUEUE,
-            _job_id=f'bill-intake:{row.id}:{row.generation}:{row.attempts}')
+        job_id=f'bill-intake:{row.id}:{row.generation}:{row.attempts}'
+        try:
+            job=await pool.enqueue_job('validate_bill_document',row.id,_queue_name=QUEUE,_job_id=job_id)
+            await register_job_owner(pool,getattr(job,'job_id',None) or job_id,getattr(row,'organization_id',None),getattr(row,'user_id',None))
         except Exception:pass  # Durable recovery scans the DB, not just Redis.
 
 

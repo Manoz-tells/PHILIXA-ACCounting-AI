@@ -1,4 +1,8 @@
+import hashlib
+import hmac
+import json
 import logging
+import secrets
 from typing import Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Response
@@ -19,14 +23,16 @@ async def verify_whatsapp_webhook(request: Request):
     Handles WhatsApp Webhook Verification (Meta's GET request).
     """
     settings = get_settings()
+    if not settings.whatsapp_verify_token:
+        raise HTTPException(status_code=503, detail="WhatsApp webhook verification is not configured")
     mode = request.query_params.get("hub.mode")
     token = request.query_params.get("hub.verify_token")
     challenge = request.query_params.get("hub.challenge")
 
     if mode and token:
-        if mode == "subscribe" and token == settings.whatsapp_verify_token:
+        if mode == "subscribe" and secrets.compare_digest(token, settings.whatsapp_verify_token):
             logger.info("WhatsApp webhook verified successfully!")
-            return Response(content=challenge, status_code=200)
+            return Response(content=challenge or "", status_code=200, media_type="text/plain")
         else:
             raise HTTPException(status_code=403, detail="Verification token mismatch")
     
@@ -34,13 +40,37 @@ async def verify_whatsapp_webhook(request: Request):
 
 @router.post("/whatsapp")
 async def whatsapp_webhook(
-    payload: Dict[str, Any],
+    request: Request,
     db: AsyncSession = Depends(get_db)
 ) -> Dict[str, str]:
     """
     Webhook endpoint to receive WhatsApp delivery receipts.
-    Meta's payload format is nested under entry -> changes -> value -> statuses.
+    Validates Meta's X-Hub-Signature-256 HMAC-SHA256 header against raw request body.
     """
+    settings = get_settings()
+    if not settings.whatsapp_app_secret:
+        raise HTTPException(status_code=503, detail="WhatsApp webhook signature secret is not configured")
+
+    raw_body = await request.body()
+    signature = request.headers.get("X-Hub-Signature-256") or request.headers.get("x-hub-signature-256")
+    if not signature or not signature.startswith("sha256="):
+        raise HTTPException(status_code=401, detail="Missing or malformed webhook signature")
+
+    expected_sig = hmac.new(
+        settings.whatsapp_app_secret.encode("utf-8"),
+        raw_body,
+        hashlib.sha256,
+    ).hexdigest()
+    provided_sig = signature[7:].strip().lower()
+    if not hmac.compare_digest(provided_sig, expected_sig.lower()):
+        raise HTTPException(status_code=403, detail="Invalid webhook signature")
+
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid webhook payload structure")
     try:
         if "entry" in payload:
             for entry in payload["entry"]:
@@ -106,8 +136,8 @@ async def whatsapp_webhook(
             await db.commit()
             return {"status": "success"}
             
-        else:
-            # Fallback for old simulator payloads
+        elif settings.app_env.lower() not in ("production", "prod"):
+            # Fallback for old simulator payloads in non-production environments only
             provider_message_id = payload.get("provider_message_id")
             if provider_message_id:
                 stmt = select(NotificationDelivery).where(

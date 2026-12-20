@@ -1845,7 +1845,7 @@
               </form>
               <div class="auth-footer-links">
                 <div>Don't have an account? <a id="linkToRegister">Create workspace</a></div>
-                <div><a id="linkToVerifyEmail">Verify 6-digit OTP</a></div>
+                <div><a id="linkToVerifyEmail">Verify Email Token</a></div>
               </div>
             </div>
 
@@ -1890,14 +1890,14 @@
               <div id="verifyMessage" class="alert-box hidden"></div>
               <div style="text-align:center;margin-bottom:16px;">
                 <span style="font-size:36px;display:block;margin-bottom:8px;">📧</span>
-                <p style="font-size:14px;color:#cbd5e1;margin:0;">We sent a 6-digit OTP to <strong id="verifyEmailDisplay" style="color:#fff;">your email</strong>.</p>
+                <p style="font-size:14px;color:#cbd5e1;margin:0;">We sent a verification token to <strong id="verifyEmailDisplay" style="color:#fff;">your email</strong>.</p>
               </div>
               <form id="verifyEmailForm">
                 <div class="form-group">
-                  <label for="verifyTokenInput">6-Digit OTP</label>
-                  <input id="verifyTokenInput" type="text" required placeholder="123456" maxlength="6" style="text-align:center;letter-spacing:4px;font-size:18px;" />
+                  <label for="verifyTokenInput">Verification Token</label>
+                  <input id="verifyTokenInput" type="text" required placeholder="Paste verification token here..." />
                 </div>
-                <button id="verifyTokenSubmitBtn" type="submit" class="primary-action">Verify OTP</button>
+                <button id="verifyTokenSubmitBtn" type="submit" class="primary-action">Verify Email</button>
               </form>
               <div class="auth-footer-links">
                 <div><a id="linkToLoginFromVerify">Back to Sign In</a></div>

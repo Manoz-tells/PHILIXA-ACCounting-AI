@@ -1,3 +1,4 @@
+import json
 from typing import Optional
 import logging
 
@@ -9,6 +10,24 @@ logger = logging.getLogger(__name__)
 
 # Global ARQ Redis pool instance
 arq_pool: Optional[ArqRedis] = None
+JOB_OWNER_PREFIX = "philixa:job_owner:"
+
+
+async def register_job_owner(
+    pool: object,
+    job_id: str | None,
+    organization_id: str | None,
+    user_id: str | None,
+    ttl_seconds: int = 86400,
+) -> None:
+    """Record tenant/user ownership metadata for an ARQ job in Redis."""
+    if not pool or not job_id or not organization_id or not hasattr(pool, "set"):
+        return
+    try:
+        payload = json.dumps({"organization_id": organization_id, "user_id": user_id or ""})
+        await pool.set(f"{JOB_OWNER_PREFIX}{job_id}", payload, ex=ttl_seconds)
+    except Exception as exc:
+        logger.warning("Failed to record job ownership for %s: %s", job_id, exc)
 
 async def init_arq_pool() -> None:
     """Initialize the ARQ Redis connection pool for background jobs."""

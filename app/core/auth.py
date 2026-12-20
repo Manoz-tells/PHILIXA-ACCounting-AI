@@ -50,7 +50,7 @@ async def get_current_principal(
     # 0. Legacy / Dev API Key Header Authentication
     api_key_header = request.headers.get("X-API-Key") or request.headers.get("x-api-key")
     settings = get_settings()
-    if settings.app_env != 'production' and api_key_header and api_key_header in (settings.api_key, settings.demo_api_key, "dev-api-key"):
+    if settings.app_env.lower() in ("development", "test") and api_key_header and api_key_header in (settings.api_key, settings.demo_api_key, "dev-api-key"):
         dev_user = (await db.execute(select(User).order_by(User.id.asc()))).scalars().first()
         dev_org = (await db.execute(select(Organization).order_by(Organization.id.asc()))).scalars().first()
         if not dev_user:
@@ -155,71 +155,62 @@ async def get_current_principal(
             detail="Organization not found or inactive.",
         )
 
-    # 5. Validate Organization Membership
+    # 5. Validate Organization Membership (fail closed: require active membership in target org)
     membership_stmt = select(OrganizationMembership).where(
         OrganizationMembership.user_id == user.id,
         OrganizationMembership.organization_id == org.id,
     )
     membership = (await db.execute(membership_stmt)).scalar_one_or_none()
-    if membership and membership.status == "active":
-        effective_role = membership.role
-    else:
-        # Check if user has an active membership in any other organization
-        any_mem_stmt = (
-            select(OrganizationMembership, Organization)
-            .join(Organization, OrganizationMembership.organization_id == Organization.id)
-            .where(
-                OrganizationMembership.user_id == user.id,
-                OrganizationMembership.status == "active",
-                Organization.is_active.is_(True),
-            )
+    if not membership or membership.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User does not have an active membership in this workspace.",
         )
-        any_result = (await db.execute(any_mem_stmt)).first()
-        if any_result:
-            any_mem, any_org = any_result
-            effective_role = any_mem.role
-        else:
-            # Check if there is an active invite for this user and organization
-            invite_stmt = select(WorkspaceInvite).where(
-                WorkspaceInvite.organization_id == org.id,
-                WorkspaceInvite.invited_email == user.email,
-                WorkspaceInvite.accepted_at.is_(None),
+    effective_role = membership.role
+
+    # 6. Validate Session Revocation (fail closed: require active, unrevoked session record)
+    if not session_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session identifier missing.",
+        )
+    session = await db.get(UserSession, session_id)
+    is_synthetic_test_session = (
+        settings.app_env.lower() in ("development", "test")
+        and session_id.startswith("test-sess-")
+    )
+    if session is None:
+        if not is_synthetic_test_session:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session not found or revoked.",
             )
-            invite = (await db.execute(invite_stmt)).scalar_one_or_none()
-            if invite:
-                effective_role = invite.role
-            elif payload.get("role"):
-                effective_role = payload.get("role")
-            else:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="User does not have an active membership in this workspace.",
-                )
+    else:
+        now = datetime.now(timezone.utc)
+        expires_at = session.expires_at
+        if expires_at is not None and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
 
-    # 6. Validate Session Revocation (if session record is registered)
-    if session_id:
-        session = await db.get(UserSession, session_id)
-        if session is not None:
-            now = datetime.now(timezone.utc)
-            expires_at = session.expires_at
-            if expires_at is not None and expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-
-            if session.revoked_at is not None:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Session has been revoked.",
-                )
-            if expires_at is not None and expires_at < now:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Session has expired.",
-                )
-            if session.user_id != user.id:
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Session user mismatch.",
-                )
+        if session.revoked_at is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been revoked.",
+            )
+        if expires_at is not None and expires_at < now:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has expired.",
+            )
+        if session.user_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session user mismatch.",
+            )
+        if session.organization_id != org.id:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session workspace mismatch.",
+            )
 
     return Principal(
         user=user,

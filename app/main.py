@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 
 from app.core.rate_limit import limiter
 
@@ -57,11 +58,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         yield
 
 
+is_prod = settings.app_env.lower() in ("production", "prod")
+
 app = FastAPI(
     title=settings.app_name,
     version=settings.app_version,
     description="PHILIXA 6.0 Multi-Tenant SaaS Authentication & Copilot System.",
     lifespan=lifespan,
+    docs_url=None if is_prod else "/docs",
+    redoc_url=None if is_prod else "/redoc",
+    openapi_url=None if is_prod else "/openapi.json",
 )
 
 # Register SlowAPI limiter and 429 handler
@@ -75,16 +81,17 @@ MAX_CONTENT_LENGTH = 10 * 1024 * 1024  # 10MB
 async def enforce_payload_size_limit(request: Request, call_next):
     # Exact file limit is enforced while reading UploadFile; permit multipart overhead.
     is_document_upload=request.method=='POST' and request.url.path.startswith('/api/v1/business/document-batches/') and request.url.path.endswith('/documents')
+    is_mutating = request.method in ("POST", "PUT", "PATCH")
     request_limit=MAX_CONTENT_LENGTH+65536 if is_document_upload else MAX_CONTENT_LENGTH
-    if is_document_upload:
-        received=0
+    received=0
+    if is_mutating:
         original_receive=request._receive
         async def bounded_receive():
             nonlocal received
             message=await original_receive()
             if message['type']=='http.request':
                 received+=len(message.get('body',b''))
-                if received>request_limit:raise HTTPException(413,'Maximum document request size exceeded.')
+                if received>request_limit:raise HTTPException(413,'Maximum request size exceeded.')
             return message
         request._receive=bounded_receive
     content_length = request.headers.get("content-length")
@@ -97,10 +104,15 @@ async def enforce_payload_size_limit(request: Request, call_next):
                 )
         except ValueError:
             pass
-    response=await call_next(request)
+    try:
+        response=await call_next(request)
+    except HTTPException:
+        if is_mutating and received>request_limit:
+            return JSONResponse(status_code=413,content={'detail':'Payload Too Large: Maximum allowed request size is 10MB.'})
+        raise
     # Multipart parsers may translate a receive-limit exception into HTTP 400.
-    if is_document_upload and received>request_limit:
-        return JSONResponse(status_code=413,content={'detail':'Maximum document request size exceeded.'})
+    if is_mutating and received>request_limit:
+        return JSONResponse(status_code=413,content={'detail':'Maximum document request size exceeded.' if is_document_upload else 'Payload Too Large: Maximum allowed request size is 10MB.'})
     return response
 
 # 1. Strict CORS Middleware
@@ -136,6 +148,36 @@ if origins:
 
 # 2. CSRF Protection Middleware
 app.add_middleware(CSRFProtectionMiddleware)
+
+# 3. Global Rate Limiting Middleware
+app.add_middleware(SlowAPIMiddleware)
+
+UI_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://accounts.google.com https://www.googletagmanager.com; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' data: blob: https://www.google-analytics.com https://*.googleusercontent.com; "
+    "connect-src 'self' ws: wss: https://accounts.google.com https://www.google-analytics.com https://analytics.google.com; "
+    "frame-src https://accounts.google.com; "
+    "media-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+    response.headers.setdefault("Content-Security-Policy", UI_CSP)
+    if is_prod or request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 

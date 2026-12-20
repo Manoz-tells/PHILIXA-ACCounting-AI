@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import CurrentPrincipal
+from app.core.rate_limit import limiter
 from app.core.redis import get_redis_client
 from app.database.session import get_db
 from app.models.tally import TallyDevice, TallyReadCompany
@@ -150,6 +151,7 @@ async def revoke(principal: CurrentPrincipal, db: AsyncSession = Depends(get_db)
     return {'revoked': True}
 
 @router.post('/helper/heartbeat')
+@limiter.exempt
 async def heartbeat(body: ConnectorHealth, device: TallyDevice = Depends(device_auth), db: AsyncSession = Depends(get_db)):
     rows=(await db.scalars(select(TallyReadCompany).where(TallyReadCompany.device_id==device.id,TallyReadCompany.enabled.is_(True)))).all()
     permitted={r.identity for r in rows}
@@ -291,6 +293,7 @@ async def approve(body: CompanyApproval, principal: CurrentPrincipal, db: AsyncS
     return {'response':'Company access saved. Ab bina company select kiye stock pooch sakte hain.'}
 
 @router.get('/helper/jobs')
+@limiter.exempt
 async def jobs(protocol_version:int=1, device: TallyDevice = Depends(device_auth), db: AsyncSession = Depends(get_db)):
     device_id = device.id
     device_org_id = device.organization_id
@@ -447,6 +450,7 @@ async def jobs(protocol_version:int=1, device: TallyDevice = Depends(device_auth
     finally: await redis.aclose()
 
 @router.post('/helper/results')
+@limiter.exempt
 async def results(request: Request, device: TallyDevice = Depends(device_auth), db: AsyncSession = Depends(get_db)):
     raw = bytearray()
     async for chunk in request.stream():

@@ -88,7 +88,7 @@ def fingerprints(catalog,query):
             'items':{v['id']:master_fingerprint(exact_master(catalog,'item',v['name'])) for v in query['items']}}
 
 async def enqueue(row,pool=None):
-    from app.core.arq import get_arq_pool
+    from app.core.arq import get_arq_pool, register_job_owner
     from app.services.purchase.bill_document_service import QUEUE
     pool=pool or get_arq_pool()
     owned=False
@@ -100,8 +100,9 @@ async def enqueue(row,pool=None):
             from app.core.config import get_settings
             pool=await create_pool(RedisSettings.from_dsn(get_settings().redis_url))
             owned=True
-        await pool.enqueue_job('refresh_purchase_history',row.id,_queue_name=QUEUE,
-            _job_id=f'purchase-context:{row.id}:{row.attempts}:{row.updated_at.timestamp()}')
+        job_id=f'purchase-context:{row.id}:{row.attempts}:{row.updated_at.timestamp()}'
+        job=await pool.enqueue_job('refresh_purchase_history',row.id,_queue_name=QUEUE,_job_id=job_id)
+        await register_job_owner(pool,getattr(job,'job_id',None) or job_id,getattr(row,'organization_id',None),getattr(row,'user_id',None))
     except Exception:pass # Committed PostgreSQL state is recovered by cron.
     finally:
         if owned:await pool.aclose()

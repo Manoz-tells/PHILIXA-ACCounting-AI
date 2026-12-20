@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.arq import get_arq_pool
+from app.core.arq import get_arq_pool, register_job_owner
 from app.core.config import get_settings
 from app.core.dependencies import CurrentPrincipal
 from app.database.session import get_db
@@ -129,13 +129,19 @@ async def upload_audio_meeting(
             logger.warning("Redis pool not found. Job was not enqueued.")
             raise RuntimeError("Redis pool is not initialized.")
 
-        await redis_pool.enqueue_job(
+        job = await redis_pool.enqueue_job(
             "process_meeting_transcription",
             meeting_id=new_meeting.id,
             audio_file_path=object_name,
             known_client_id=known_client_id,
             organization_id=principal.organization_id,
             user_id=principal.user_id,
+        )
+        await register_job_owner(
+            redis_pool,
+            getattr(job, "job_id", None),
+            principal.organization_id,
+            principal.user_id,
         )
         logger.info(f"Enqueued process_meeting_transcription job for meeting {new_meeting.id}")
     except Exception as e:
@@ -194,8 +200,10 @@ async def get_meeting_audio_url(
         url = minio_service.get_presigned_url(audio_path)
     except Exception as exc:
         logger.warning(f"Could not generate presigned URL via MinIO client: {exc}")
-        settings = get_settings()
-        url = f"http://{settings.minio_url}/{minio_service.bucket_name}/{audio_path}"
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Audio playback temporarily unavailable.",
+        ) from exc
 
     return {
         "url": url,

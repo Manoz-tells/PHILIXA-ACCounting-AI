@@ -66,9 +66,10 @@ async def send_invite_email(
         if adapter is None:
             adapter = get_email_adapter()
         subject = f"Invitation to join '{org_name}' on Philixa"
+        base_url = get_settings().public_base_url
         body = (
             f"You have been invited by {inviter_email} to join '{org_name}' on Philixa! "
-            f"Accept your invitation here: http://localhost:8000/?action=invite-accept&token={raw_token}"
+            f"Accept your invitation here: {base_url}/?action=invite-accept&token={raw_token}"
         )
         if hasattr(adapter, "send_message"):
             await adapter.send_message(to_destination=recipient, message_content=body, subject=subject)
@@ -201,7 +202,6 @@ async def switch_workspace(
             "plan": target_org.plan,
         },
         "role": target_membership.role,
-        "access_token": new_access_jwt,
     }
 
 
@@ -223,6 +223,11 @@ async def invite_member(
     invited_role = payload.role.strip().lower()
     if invited_role not in ("owner", "admin", "member"):
         invited_role = "member"
+    if invited_role == "owner" and principal.role.lower() != "owner":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only workspace owners can invite another owner.",
+        )
 
     # 2. Check if user is already an active member of this organization
     target_user = (await db.execute(select(User).where(User.email == invited_email))).scalar_one_or_none()
@@ -340,6 +345,16 @@ async def accept_invite(
     )).scalar_one_or_none()
 
     if active_user:
+        if not active_user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Account is deactivated.",
+            )
+        if active_user.email.strip().lower() != normalized_email:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This invitation was issued to a different email address.",
+            )
         target_user = active_user
     else:
         if existing_user_by_email:

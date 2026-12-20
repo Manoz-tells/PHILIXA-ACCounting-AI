@@ -7,7 +7,7 @@ from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.provider import AIExtractionError
-from app.core.arq import get_arq_pool
+from app.core.arq import get_arq_pool, register_job_owner
 from app.core.dependencies import CurrentPrincipal
 from app.core.rate_limit import limiter
 from app.database.session import get_db
@@ -135,12 +135,19 @@ async def update_transcript(
 
     pool = get_arq_pool()
     if pool:
-        await pool.enqueue_job(
+        job_id = f"generate_meeting_embeddings_{meeting.id}"
+        job = await pool.enqueue_job(
             "generate_meeting_embeddings",
             meeting.id,
             organization_id=principal.organization_id,
             user_id=principal.user_id,
-            _job_id=f"generate_meeting_embeddings_{meeting.id}",
+            _job_id=job_id,
+        )
+        await register_job_owner(
+            pool,
+            getattr(job, "job_id", None) or job_id,
+            principal.organization_id,
+            principal.user_id,
         )
 
     return {"message": "Transcript updated successfully. Reprocessing queued.", "meeting_id": meeting.id}

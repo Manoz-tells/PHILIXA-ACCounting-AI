@@ -16,11 +16,13 @@ from app.services.ocr import invoice_extraction as extractor
 log=logging.getLogger(__name__)
 
 async def enqueue(row,pool=None):
-    from app.core.arq import get_arq_pool
+    from app.core.arq import get_arq_pool, register_job_owner
     pool=pool or get_arq_pool()
     if pool:
-        try:await pool.enqueue_job('extract_bill_document',row.id,_queue_name=docs.QUEUE,
-            _job_id=f'bill-extract:{row.id}:{row.extraction_generation}:{row.extraction_attempts}')
+        job_id=f'bill-extract:{row.id}:{row.extraction_generation}:{row.extraction_attempts}'
+        try:
+            job=await pool.enqueue_job('extract_bill_document',row.id,_queue_name=docs.QUEUE,_job_id=job_id)
+            await register_job_owner(pool,getattr(job,'job_id',None) or job_id,getattr(row,'organization_id',None),getattr(row,'user_id',None))
         except Exception:log.warning('Extraction enqueue unavailable; durable recovery will retry.')
 
 async def request_extraction(db,principal,document_id,split=False,pool=None):

@@ -85,10 +85,16 @@ document.addEventListener("DOMContentLoaded", () => {
          finalTranscript += currentFinal;
       }
       
-      dictationResult.innerHTML = `
-        <span style="font-weight:600; color:var(--ink);">${finalTranscript}</span>
-        <span style="color:var(--muted); font-style:italic;">${interimTranscript}</span>
-      `;
+      dictationResult.textContent = "";
+      const finalSpan = document.createElement("span");
+      finalSpan.style.fontWeight = "600";
+      finalSpan.style.color = "var(--ink)";
+      finalSpan.textContent = finalTranscript;
+      const interimSpan = document.createElement("span");
+      interimSpan.style.color = "var(--muted)";
+      interimSpan.style.fontStyle = "italic";
+      interimSpan.textContent = interimTranscript;
+      dictationResult.append(finalSpan, document.createTextNode(" "), interimSpan);
     };
   }
 

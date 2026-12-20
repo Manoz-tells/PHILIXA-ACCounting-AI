@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any, Optional
 from arq.jobs import Job, JobStatus
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from app.core.arq import get_arq_pool
+from app.core.arq import JOB_OWNER_PREFIX, get_arq_pool
 from app.core.dependencies import CurrentPrincipal
+
+logger = logging.getLogger(__name__)
 
 
 class JobStateResponse(BaseModel):
@@ -28,9 +32,19 @@ async def get_job_status(
     if not pool:
         raise HTTPException(status_code=503, detail="ARQ Redis pool not initialized")
 
-    job = Job(job_id, pool)
-
     try:
+        raw_owner = await pool.get(f"{JOB_OWNER_PREFIX}{job_id}")
+        if not raw_owner:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        if isinstance(raw_owner, (bytes, bytearray)):
+            raw_owner = raw_owner.decode("utf-8")
+        owner = json.loads(raw_owner)
+        if not isinstance(owner, dict) or owner.get("organization_id") != principal.organization_id:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        if principal.role.lower() == "member" and owner.get("user_id") != principal.user_id:
+            raise HTTPException(status_code=404, detail="Job not found.")
+
+        job = Job(job_id, pool)
         status = await job.status()
 
         response = JobStateResponse(
@@ -48,5 +62,8 @@ async def get_job_status(
                 pass
 
         return response
-    except Exception as e:
-        raise HTTPException(status_code=404, detail=f"Job not found or error retrieving status: {str(e)}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Failed to retrieve status for job %s: %s", job_id, exc)
+        raise HTTPException(status_code=404, detail="Job not found.")

@@ -931,7 +931,9 @@
       Object.entries(taxes).forEach(([k,v])=>{
         if(v!=null){
           const row=document.createElement('div');row.className='purchase-proposal-total-row';
-          row.innerHTML=`<span>${k}</span><span>₹${Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})}</span>`;
+          const labelSpan=document.createElement('span');labelSpan.textContent=String(k);
+          const valueSpan=document.createElement('span');valueSpan.textContent=`₹${Number(v).toLocaleString('en-IN',{maximumFractionDigits:2})}`;
+          row.append(labelSpan,valueSpan);
           totalsBox.append(row);
         }
       });
